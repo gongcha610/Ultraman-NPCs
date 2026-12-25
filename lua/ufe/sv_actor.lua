@@ -408,7 +408,8 @@ function ENT:Initialize()
     self.UFEHits = 0
     self.UFEGeneration = 0
     self.UFEReverse = false
-    local start=not disabled:GetBool() and self:UFESevenStart()
+    self.UFEPlacedPaused=disabled:GetBool()
+    local start=not self.UFEPlacedPaused and self:UFESevenStart()
     self:UFEPlay(start or self.UFEData.motion.idle, "idle")
 end
 
@@ -3573,7 +3574,7 @@ end
 function ENT:RunBehaviour()
     while true do
         local now=CurTime()
-        if not self.UFEDead and not self.UFEViewing and not disabled:GetBool() then
+        if not self.UFEDead and not self.UFEViewing and not self.UFEPaused and not disabled:GetBool() then
             local state=self.UFEState
             if self.UFETeamWalk then
                 teamStep(self.UFETeamWalk,now)
@@ -3587,7 +3588,7 @@ function ENT:RunBehaviour()
                     self.UFENextMove=0
                     self:UFEIdle()
                 end
-                if self.UFEGeneration==1 and not self.UFEReinforcement then
+                if self.UFEGeneration==1 and not self.UFEReinforcement and not self.UFEPlacedPaused then
                     if live(foe) then self:SetAngles(Angle(0,direction(self,foe):Angle().y,0)) end
                     if not self:UFESevenRise(now) then enter(self,live(foe) and foe or nil,now,flight) end
                 elseif self:UFERetreat(now,live(foe) and foe or nil) then
@@ -3630,7 +3631,8 @@ function ENT:Think()
         else
             if self.UFEPaused then
                 local paused=now-self.UFEPaused
-                self.UFEStart=self.UFEStart+paused
+                self.UFEStart=self.UFEStart+math.min(paused,math.max(0,now-self.UFEStart))
+                self.UFENextSearch=0
                 if self.UFEDrop then
                     self.UFEDrop.launch=self.UFEDrop.launch+paused
                     if self.UFEDrop.landed then self.UFEDrop.landed=self.UFEDrop.landed+paused end
