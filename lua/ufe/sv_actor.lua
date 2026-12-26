@@ -267,10 +267,74 @@ local function ambientVoice(e,now,id,vol,length)
     actorSound(e,id,vol,true)
 end
 
+-- Approach windows from PSP stage motion, in compiled 60 Hz frames.
+-- Only follow the live gap, never the camera cuts in the stage track.
+local runStart={
+    asc_4=12,asc_34=6,asc_54=14,asc_64=26,asc_74=188,asc_92=106,
+    asc_114=56,asc_124=12,asc_132=0,asc_133=50,asc_164=10,asc_174=8,
+    asc_212=20,asc_232=0,asc_233=48,asc_242=74,asc_243=42,asc_244=46,
+    asc_302=0,asc_314=0,asc_344=44,asc_384=8,asc_464=10,asc_472=0,
+    asc_474=0,asc_532=74,asc_533=42,asc_544=14,asc_554=82,asc_572=230,
+    asc_574=68,asc_594=178,asc_604=146,
+}
+
+-- First held pose after the wind-up, measured on both hands and head.
+-- Use the same release frame for damage, AI telegraphs and the client.
+local heldPose={
+    fe3_ace={[454]=120},
+    fe3_agul={[472]=403,[468]=259},
+    fe3_agul2={[472]=403,[468]=259},
+    fe3_bal={[398]=60},
+    fe3_bem={[394]=114},
+    fe3_cos_e={[465]=329},
+    fe3_dsev={[403]=139},
+    fe3_eity={[441]=104,[439]=61},
+    fe3_evil={[409]=324,[413]=34},
+    fe3_gaia={[462]=395,[466]=249},
+    fe3_gaia2={[462]=395,[466]=249},
+    fe3_gaia_s={[462]=395},
+    fe3_gb={[386]=147},
+    fe3_golz={[390]=74},
+    fe3_idyna={[405]=54,[401]=40},
+    fe3_jack={[458]=34,[460]=34},
+    fe3_jus_c={[458]=413},
+    fe3_kj={[401]=77},
+    fe3_leo={[447]=200,[449]=104},
+    fe3_mag={[397]=314},
+    fe3_man={[462]=27},
+    fe3_robo={[404]=157},
+    fe3_sev={[452]=39,[454]=57,[456]=259,[446]=54,[464]=20},
+    fe3_taro={[455]=57},
+    fe3_zof={[450]=209,[456]=149},
+    fe0_ace={[191]=120},
+    fe0_hipo={[153]=53},
+    fe0_jack={[189]=34},
+    fe0_man={[201]=27},
+    fe0_sev={[197]=54,[199]=39},
+    fe0_taro={[202]=355},
+    fe0_temp={[149]=52},
+    fe0_zof={[172]=149,[174]=209},
+    fer_agul={[7]=485},
+    fer_ctaro={[7]=507},
+    fer_rtai1={[4]=425},
+    fer_taro={[6]=507},
+    fer_tyrant={[4]=423},
+}
 local function setForm(self,key)
     local def = roster[key]
     if not cache[key] then
         local data=include("ufe/data/" .. key .. ".lua")
+        if def.g=="asc" then
+            for _,sp in pairs(data.skills) do
+                if sp[2]=="rush" then sp[7].approach=runStart[sp[7].fx] end
+            end
+        end
+        if heldPose[key] then
+            for id,frame in pairs(heldPose[key]) do
+                local skill=data.skills[id]
+                if skill and frame>skill[3] and frame<data.clips[id][1] then skill[3]=frame end
+            end
+        end
         data.steps={}
         data.soles={}
         data.feet={}
@@ -572,6 +636,7 @@ function ENT:UFEFootfall(power,id,sole)
     if not foot and id==0 then foot=p end
     if foot and foot.z<=p.z+35*s and foot.z>=p.z-12*s then
         self:UFEGround(4,foot,power)
+        if foot~=p then self:UFEPlantHit(foot) end
         return foot
     end
 end
@@ -699,7 +764,7 @@ function ENT:UFEPlay(id, state, rate, partner)
     if self.UFEFollow and self.UFEFollow.sounds then
         for path in pairs(self.UFEFollow.sounds) do self:StopSound(path) end
     end
-    self.UFEChance,self.UFEFollow,self.UFEFollowFired=nil,nil,nil
+    self.UFEChance,self.UFEFollow,self.UFEFollowFired,self.UFEFollowDeadline=nil,nil,nil,nil
     self.UFEReverse=reverse
     self.UFEGeneration = self.UFEGeneration + 1
     self:SetUFEActionSerial(self.UFEGeneration)
@@ -721,13 +786,13 @@ function ENT:UFEPlay(id, state, rate, partner)
     self.UFEState, self.UFEIndex, self.UFEClip = state, id, clip
     -- The compiled sequences use a 60 Hz time base. Keep the requested
     -- multiplier separate so a loop never applies the source clock twice.
-    self.UFEInputRate=rate or 1
+    self.UFEInputRate=rate or (state=="idle" and .9 or 1)
     self.UFEStart, self.UFERate, self.UFEStop = CurTime(), self:UFETravelRate(id,state,self.UFEInputRate)*self.UFEDef.fps/60, 0
     self.UFEFrame, self.UFECursor, self.UFEPending = 0, 1, {}
     self.UFESwept=nil
     if state=="fall" or state=="thrown" then self.UFELanded,self.UFEFallPeak=false,nil end
     self.UFECombo = self.UFECombo or 1
-    self.UFECharged=state=="attack" and (self.UFECombo==1 and math.random()<.28)
+    self.UFECharged=state=="attack" and ((self.UFECombo==1 or self.UFEDef.g=="fer") and math.random()<(self.UFEDef.g=="asc" and .1 or .28))
     self.UFEDidHit = false
     self.UFEBlocked = false
     self.UFECopy,self.UFEGrabAt,self.UFERethrow=nil,nil,nil
@@ -988,17 +1053,23 @@ function ENT:UFECallSupport(foe,now)
     end
 end
 
+local function playerTarget(e,ply)
+    return not (e.UFEFriends and e.UFEDef.hero) and not ply:IsFlagSet(FL_NOTARGET)
+end
+
 function ENT:UFESearch()
     local now=CurTime()
     local candidates,pressure,allies,calls={},{},{self},{}
     local paired
     for _,e in ipairs(ents.FindInSphere(self:GetPos(),3200*math.max(1,self.UFESize))) do
-        if e~=self and live(e) and not e:IsPlayer() and not self:UFEHidden(e) then
+        if e:IsPlayer() and self.UFEEnemies and not self.UFEDef.hero and live(e) and playerTarget(self,e) then
+            candidates[#candidates+1]=e
+        elseif e~=self and live(e) and not e:IsPlayer() and not self:UFEHidden(e) then
             if self:UFEHostile(e,false,true) then
                 if e.UFEPair then paired=paired or e else candidates[#candidates+1]=e end
             elseif e.IsUFE then
                 allies[#allies+1]=e
-                if self.UFEDef.hero and e.UFEDef.hero and now<(e.UFEHelpUntil or 0) and live(e.UFEHelpTarget) then
+                if self.UFEDef.hero==e.UFEDef.hero and now<(e.UFEHelpUntil or 0) and live(e.UFEHelpTarget) then
                     calls[e.UFEHelpTarget]=e
                 end
                 if IsValid(e.UFETarget) then pressure[e.UFETarget]=(pressure[e.UFETarget] or 0)+1 end
@@ -1014,6 +1085,12 @@ function ENT:UFESearch()
                 self.UFEPatient=e
                 low=e:Health()/e:GetMaxHealth()
             end
+        end
+    end
+    for attacker in pairs(calls) do
+        if not attacker.IsUFE and not attacker:IsFlagSet(FL_NOTARGET)
+            and (attacker:IsPlayer() and playerTarget(self,attacker) or self:UFEHostile(attacker,true)) and not table.HasValue(candidates,attacker) then
+            candidates[#candidates+1]=attacker
         end
     end
     local foe,best,giant,near
@@ -1034,19 +1111,22 @@ function ENT:UFESearch()
             local score=dist/self.UFESize+(pressure[e] or 0)*295+(clear and 0 or 420)
             -- The ally under attack is a reason to go help, not a surplus attacker.
             if calls[e] then score=dist/self.UFESize-650 end
-            if e==self.UFETarget then score=score-147 end
+            if e==self.UFETarget then
+                local engaged=clear and dist<self.UFEDef.r+(e.IsUFE and e.UFEDef.r or 23)+165*self.UFESize
+                score=score-(engaged and 850 or clear and now<(self.UFEFocusUntil or 0) and 480 or 147)
+            end
             if e==self.UFERival and now<(self.UFERivalUntil or 0) then score=score-170 end
             if self.UFEPressure and e.IsUFE then
                 if e.UFEState=="fall" or e.UFEState=="up" or e.UFEStun then score=score+640
                 elseif e.UFETarget==self and clear and e.UFEState=="attack" then score=score-125 end
             end
-            if clear and incoming(self,e) and dist<1400*e.UFESize then score=dist/e.UFESize-2100 end
+            if clear and incoming(self,e) and dist<1400*e.UFESize then score=dist/e.UFESize-(e==self.UFETarget and 2100 or 750) end
             if not best or score<best then foe,best=e,score end
         end
     end
     self.UFEGiant=giant
     foe=giant or foe
-    if not foe and live(self.UFERival) and (self.UFERival:IsPlayer() or self:UFEHostile(self.UFERival))
+    if not foe and live(self.UFERival) and (self.UFERival:IsPlayer() and playerTarget(self,self.UFERival) or self:UFEHostile(self.UFERival))
         and not self:UFEHidden(self.UFERival) and visible(self,self.UFERival) then foe=self.UFERival end
     if not foe and paired and visible(self,paired) then foe=paired end
     local route
@@ -1067,7 +1147,13 @@ function ENT:UFESearch()
             if now>=self.UFEAirReset then self.UFEAirUsed,self.UFEAirReset=nil,nil end
         else self.UFEAirReset=nil end
     end
-    if self.UFETarget~=foe then resetApproach(self) end
+    if self.UFETarget~=foe then
+        resetApproach(self)
+        self.UFEFocusUntil=now+4
+    end
+    if calls[foe] and not foe.IsUFE then
+        self.UFERival,self.UFERivalUntil=foe,now+2.1
+    end
     self.UFEHelping=calls[foe]
     if route then self.UFEPath=route self.UFERepath=now+.8 end
     if not foe and self.UFETarget and not live(self.UFETarget) then self.UFEWon=true end
@@ -1216,7 +1302,7 @@ function ENT:UFEHit(e,pos,power,response,push,heavy,paired,special,splash,trap,i
         local filter=sp and sp[7].area=="line" and scenery or self.UFESync and self.UFESync.filter
         if not visible(self,e,filter,self:UFEArmored(e) and pos) then return end
     end
-    if not e:IsPlayer() and not self:UFEHostile(e) then return end
+    if e:IsPlayer() and not playerTarget(self,e) or not e:IsPlayer() and not self:UFEHostile(e) then return end
     if e.UFEPair and e.UFEPair~=self then return end
     local slice=paired and (self.UFEId=="fe3_jack" and self.UFEIndex==466 or self.UFEId=="fe0_jack" and self.UFEIndex==192)
     if slice then
@@ -2456,12 +2542,13 @@ function ENT:UFEAdvance(now)
         local w=self.UFEFollow
         -- The release frame precedes both projectile travel and subsequent hits.
         local fire=self.UFEStart+w.frame/(60*self.UFERate)
-        if now>=fire and fire<=w.ends then
+        local deadline=self.UFEFollowDeadline or w.ends
+        if live(w.foe) and now>=fire and fire<=deadline then
             if not (self.UFEPersonal and self.UFEPersonal.mana) then self.UFEGauge=math.max(0,self.UFEGauge-w.cost) end
             self.UFEFollowFired=true
             self.UFEFollow=nil
             if w.squad then self:UFESendSignal(w,now) end
-        elseif now>=w.ends or not live(w.foe) then
+        elseif now>=deadline or not live(w.foe) then
             self.UFENextSpecial=math.min(self.UFENextSpecial,now+3)
             self.UFENextRanged=math.min(self.UFENextRanged,now+1.6)
             self:UFEEffect(7,center(self),.45)
@@ -2639,6 +2726,9 @@ function ENT:UFEAdvance(now)
             local buildup=sp[3]/(60*self.UFERate)
             if not self.UFEFiredPulse and left<=0 then
                 self.UFEFiredPulse=true
+                if sp[7].area=="line" and self.loco:IsOnGround() then
+                    self:UFEGround(5,self:GetPos(),.86)
+                end
                 local strong=sp[7].hits[1][3]==1
                 if stageCombat(self.UFEDef) then
                     self:UFEQuake(center(self),strong and 2.1 or .87,true,true)
@@ -2646,7 +2736,7 @@ function ENT:UFEAdvance(now)
                         if strong then self:UFEGround(5,self:GetPos(),1.03) else self:UFEFootfall(.79) end
                     end
                 else
-                    self:UFEQuake(center(self),strong and 1.52 or .68,true)
+                    self:UFEQuake(center(self),strong and 2.05 or .95,true,true)
                 end
             elseif not self.UFEChargedPulse and buildup>=65/60 and left>0 and left<=math.Clamp(buildup*.18,.26,.78) then
                 self.UFEChargedPulse=true
@@ -2741,9 +2831,15 @@ function ENT:UFEAdvance(now)
     end
     if self.UFEPair and self:UFEPairUpdate(frame)==false then return end
     if self.UFEState=="thrown" or self.UFEState=="fall" and not self.UFELanded then self:UFESlamStep(false) end
-    if self.UFEState=="attack" and self.UFEDidHit and not self.UFEChainTo then
-        for _,nextHit in ipairs(self.UFEData.chains[self.UFEIndex] or {}) do
-            if frame>=nextHit[1] then self.UFEChainTo=nextHit[2] break end
+    if self.UFEState=="attack" and self.UFEDidHit and not self.UFEBlocked and self.UFECombo<3
+        and live(self.UFETarget) and frame>=last+60*self.UFEHold*self.UFERate then
+        local best
+        for _,branch in ipairs(self.UFEData.chains[self.UFEIndex] or {}) do
+            local id=branch[2]
+            if frame>=branch[1] and self.UFEData.clips[id] and self:UFEStrikeFits(self.UFETarget,id,true) then
+                local score=(self.UFEUses[id] or 0)+math.random()
+                if not best or score<best then self.UFEChainTo,best=id,score end
+            end
         end
     end
     local source=self.UFEHeldBy
@@ -2856,7 +2952,7 @@ local function chooseStrike(self,foe,dist,r,counter,checkReach)
     for _,move in ipairs(data.strikes) do
         local id,reach=move[1],move[2]*self.UFESize+r
         local score=math.Rand(0,1.2)
-        local fits=reach+12*self.UFESize>=dist and self:UFEStrikeFits(foe,id,reply or checkReach)
+        local fits=reach+12*self.UFESize>=dist and self:UFEStrikeFits(foe,id,true)
         if fits then
             score=score-(self.UFEUses[id] or 0)*1.25
         else
@@ -2867,6 +2963,9 @@ local function chooseStrike(self,foe,dist,r,counter,checkReach)
         if reply then score=score-move.windup*.14-(move.power==0 and 5 or 0)
         elseif quick then score=score+math.max(0,1-move.windup/30)*1.7 end
         if punish then score=score+math.min(move.power/30,1.4) end
+        if self.UFEDef.g=="asc" and not punish and not rescue and (move.stuns or move.power*256/self.UFEDef.unit>=38) then
+            score=score-1.65
+        end
         if move.stuns then score=score+(rescue and 3.5 or needsHelp and 1.17 or self.UFEPressure and 1.6 or 0) end
         if self:UFEDamage(foe,move.power,false)>=foe:Health() then score=score+.65 end
         if self.UFEMissed then score=score+math.Clamp((reach-dist)/(66*self.UFESize),0,1)*.83 end
@@ -3070,6 +3169,13 @@ local function cast(self,foe,id,key,now,lane,follow,partner)
     self:UFEPlay(id,"special",rate,partner)
     if follow then
         follow.frame,follow.cost=sp[7].fx=="swing" and sp[7].receive[2] or sp[3],sp[7].cost
+        if self.UFEDef.g=="fer" and key=="finishers" and foe.UFEStun==follow then
+            local release=now+follow.frame/(self.UFEDef.fps*rate)
+            if release>follow.ends and math.random()<.5 then
+                -- Protect only this follow-up, without extending the victim's stun.
+                self.UFEFollowDeadline=release+.1
+            end
+        end
         self.UFEFollow=follow
     end
 end
@@ -3244,7 +3350,7 @@ function ENT:UFEChase(w,now)
             for j=#q,1,-1 do
                 local id=q[j]
                 local info=data.skills[id][7]
-                local fits=not stageCombat(self.UFEDef) or data.skills[id][3]<=(w.ends-now)*self.UFEDef.fps*castRate(self,id,key=="ranged")
+                local fits=self.UFEDef.g=="fer" or not stageCombat(self.UFEDef) or data.skills[id][3]<=(w.ends-now)*self.UFEDef.fps*castRate(self,id,key=="ranged")
                 if fits and info.cost<=self.UFEGauge and info.kind~="upgrade" and info.area~="contact"
                     and (not needsGrip(info) or canLift(self,foe,info))
                     and info.kind~="team"
@@ -3388,7 +3494,8 @@ function ENT:UFEChoose(foe,now)
     if not charging and (dist>close+36*s or foe.UFEState=="fall") and tryAid(self,now) then return end
     if d.team and preference~=1 and not counter and not charging and foe.UFEState~="fall" and foe.UFEState~="up"
         and teamCast(self,foe,now,lane) then return end
-    if not counter and not charging and self:UFEFlank(foe,lane,dist,gap,false) then return end
+    local punishCast=duel and foe.UFEState=="special" and foe.UFETarget~=self
+    if dist>close and not punishCast and not counter and not charging and self:UFEFlank(foe,lane,dist,gap,false) then return end
     local press=false
     if charging and d.motion.walk~=d.motion.idle and #d.strikes>0 then
         local eta=(foe.UFEHitFrame-foe.UFEFrame)/(60*foe.UFERate)
@@ -3464,7 +3571,10 @@ function ENT:UFEChoose(foe,now)
         self:UFEPlay(460,"equip")
         return
     end
-    if self.UFEPressure and counter and dist<=close and #d.strikes>0 and preference~=2 then
+    if preference~=2 and #d.strikes>0 and not small and dist<=close and
+        (punishCast or self.UFEDef.g=="fer" and not down and (self.UFEMeleeHits or 0)<3) then
+        opening,open=true,false
+    elseif self.UFEPressure and counter and dist<=close and #d.strikes>0 and preference~=2 then
         -- A close counter should land before a lengthy finisher wind-up.
         opening=true
     elseif self.UFEPressure and preference~=1 and (counter or dist>close or (self.UFEMeleeHits or 0)>0) then
@@ -3486,6 +3596,10 @@ function ENT:UFEChoose(foe,now)
         local info=d.skills[ready][7]
         local windup=info.grabFrame or info.receive and info.receive[2] or d.skills[ready][3]-(info.rushStart or self.UFEId=="fer_gomo" and ready==3 and 125 or 0)
         local reach=gap+(windup*15/rate+(info.rushStart and 0 or 42))*s
+        if info.approach then
+            local contact=(foe.IsUFE and foe.UFEDef.r or 22)+(info.rushReach and info.rushReach*s or self.UFEDef.r+34*s)
+            reach=contact+(windup-info.approach)*15/rate*s
+        end
         if dist>reach then ready=nil end
         if ready and (info.rushStart or needsGrip(info)) then
             firingRange=0
@@ -3543,6 +3657,10 @@ function ENT:UFEChoose(foe,now)
         local id,yaw,stand
         if small then
             id,yaw,stand=self:UFELowStrike(foe,dist)
+            if not id and self.UFESize>1 and not foe.IsUFE and d.motion.walk~=d.motion.idle and dist>32*s then
+                self:UFEApproach(foe,now,dist,30*s,32*s,false)
+                return
+            end
             if not id and dist>close then self:UFEApproach(foe,now,dist,gap,close,false) return end
             if stand and d.motion.walk~=d.motion.idle then
                 if stand>dist then self:UFEStep(foe,now,stand+16*s,dist)
@@ -3569,6 +3687,10 @@ function ENT:UFEChoose(foe,now)
         return
     end
     self:UFEApproach(foe,now,dist,gap,close,false)
+end
+
+function ENT:UFEFlyAway(foe,now)
+    return flight.escape(self,foe,now)
 end
 
 function ENT:RunBehaviour()
@@ -3616,8 +3738,24 @@ function ENT:RunBehaviour()
     end
 end
 
+function ENT:OnLeaveGround()
+    self.UFELeftGroundZ=self:GetPos().z
+end
+
+function ENT:OnLandOnGround()
+    local z=self.UFELeftGroundZ
+    self.UFELeftGroundZ=nil
+    if not z or self.UFEDead or self.UFEViewing or self.UFEAirborne or self.UFEDrop or self.UFEPair
+        or self.UFEState=="fall" or self.UFEState=="thrown" or self.UFEState=="intro" then return end
+    local p=self:GetPos()
+    if z-p.z<math.max(90,self.UFEDef.h*.25) then return end
+    local tr=util.TraceLine({start=p+Vector(0,0,8),endpos=p-Vector(0,0,24),filter=self,mask=MASK_NPCSOLID})
+    if tr.Hit then self:UFESlam(tr,math.Clamp((z-p.z)/self.UFEDef.h,.65,2.5)) end
+end
+
 function ENT:Think()
     local now=CurTime()
+    if self.UFELeftGroundZ then self.UFELeftGroundZ=math.max(self.UFELeftGroundZ,self:GetPos().z) end
     if self.UFEHullChange then self:UFEHullStep() end
     if self.UFEAway then
         flight.rest(self,now,disabled:GetBool())
@@ -3627,7 +3765,7 @@ function ENT:Think()
     if self.UFEViewing and (not IsValid(self.UFEViewing) or now>=self.UFEViewLimit) then self:UFEViewEnd() end
     if not self.UFEDead then
         if disabled:GetBool() and not self.UFEViewing then
-            if not self.UFEPaused then self.UFEPaused=now self:SetPlaybackRate(0) end
+            if not self.UFEPaused then self.UFEPaused=now self.UFERecoverAt=nil self:SetPlaybackRate(0) end
         else
             if self.UFEPaused then
                 local paused=now-self.UFEPaused
@@ -3663,6 +3801,17 @@ function ENT:Think()
                 if self.UFESoil then soil.tick(self,now,live(self.UFETarget)) end
                 self:UFEKeepSpace(now)
                 if self.UFETraps and now>=self.UFETrapNext then checkTraps(self,now) end
+            end
+            if self.UFEViewing or self.UFELink or self.UFEFlee or self.UFEHunt or live(self.UFETarget)
+                or self.UFEState~="idle" and self.UFEState~="walk" and not quiet[self.UFEState]
+                or self.UFEPersonal and (self.UFEPersonal.regen or 0)>0 then
+                self.UFERecoverAt=nil
+            elseif not self.UFERecoverAt then
+                self.UFERecoverAt=now+10
+            elseif now>=self.UFERecoverAt then
+                local hp,cap=self:Health(),self:GetMaxHealth()
+                if hp>0 and hp<cap then self:SetHealth(math.min(cap,hp+math.max(1,math.Round(cap*.005)))) end
+                self.UFERecoverAt=now+1
             end
             self:UFEAdvance(now)
             if self.UFESize>1 or self.UFEFootTrace then touchProps(self,now) end
@@ -3704,13 +3853,16 @@ function ENT:OnInjured(dmg)
     if self.UFEFlee and dmg:GetDamage()>0 then self.UFEFlee.hit=CurTime() end
     local weapon,gunner=self:UFENPCWeapon(dmg)
     local inst=gunner or dmg:GetAttacker()
-    if self.UFEDef.hero and dmg:GetDamage()>0 and live(inst) and not inst:IsPlayer() and self:UFEHostile(inst) then
+    if dmg:GetDamage()>0 then self.UFERecoverAt=nil end
+    local aggressor=live(inst) and inst~=self and (inst:IsPlayer() and playerTarget(self,inst) or self:UFEHostile(inst,true))
+    if dmg:GetDamage()>0 and aggressor then
         self.UFEHelpTarget,self.UFEHelpUntil=inst,CurTime()+8
     end
     -- Do not turn from one soldier to the next on every round of a burst.
     if (not weapon or inst==self.UFETarget or not live(self.UFETarget))
-        and live(inst) and inst~=self and (inst:IsPlayer() or self:UFEHostile(inst,true)) then
-        if self.UFEPressure and live(self.UFETarget) and distance(self,self.UFETarget)<=distance(self,inst)+42*self.UFESize then
+        and aggressor then
+        if inst~=self.UFETarget and live(self.UFETarget) and (self.UFEPressure or self.UFEState=="attack" or CurTime()<(self.UFEFocusUntil or 0) or visible(self,self.UFETarget) and distance(self,self.UFETarget)<300*self.UFESize)
+            and distance(self,self.UFETarget)<=distance(self,inst)+145*self.UFESize then
             self.UFERival=self.UFETarget
         else self.UFERival=inst end
         if inst.UFEActiveSkill and inst.UFEActiveSkill[2]~="rush" then self.UFERangedHurt=CurTime() end
@@ -3720,6 +3872,8 @@ function ENT:OnInjured(dmg)
             self.UFETarget=inst
         end
     end
+    -- Reaction filtering happens after aggro and outside the damage hook.
+    if self.UFEReactions==2 or self.UFEReactions==1 and dmg:GetDamage()<math.max(1,self:GetMaxHealth()*.015) then return end
     if weapon=="bullet" or self.UFEPair or self.UFEState=="fall" or self.UFEState=="up" then return end
     if weapon=="blast" then
         if CurTime()<(self.UFEBlastGuard or 0) or self.UFEState=="attack" or self.UFEState=="special" then return end

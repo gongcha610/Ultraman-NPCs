@@ -365,6 +365,32 @@ function flight.cross(e,foe,now,dist)
     return true
 end
 
+function flight.escape(e,foe,now)
+    if not e.UFEData.clips[904] or not e.UFEData.flight or e.UFEData.flight=="shot"
+        or now<(e.UFENextFlight or 0) or (e.UFEWaterDepth or 0)>0 then return end
+    local p,s,r=e:GetPos(),e.UFESize,e.UFEDef.r
+    local heading=(p-foe:GetPos()):Angle().y
+    local a={start=p,crossing=true,height=math.min(420*s,2200),mins=Vector(-r,-r,3*s),maxs=Vector(r,r,e.UFEDef.h+8*s)}
+    for _,turn in ipairs({0,42,-42,72,-72}) do
+        local dir=Angle(0,heading+turn,0)
+        a.tip=groundAt(e,p+dir:Forward()*math.min(1350*s,4400))
+        if a.tip and math.abs(a.tip.z-p.z)<200*s then
+            local prev=p
+            for j=1,24 do
+                local q=path(a,j/24)
+                if not clear(e,a,prev,q) or not util.IsInWorld(q+a.maxs) then a.tip=nil break end
+                prev=q
+            end
+            if a.tip and e:UFEPlay(904,"flight",60*2.8/e.UFEDef.fps) then
+                e:SetAngles(dir)
+                e.UFENextFlight,e.UFENextRetreat=now+14,now+17
+                takeoff(e,a,now)
+                return true
+            end
+        end
+    end
+end
+
 local function corridor(e,base,dir)
     local s=e.UFESize
     local r,h=e.UFEDef.r,e.UFEDef.h

@@ -107,7 +107,7 @@ hook.Add("UFEBuildTunerPanel","UFE_Tuner",function(panel)
     end
 end)
 
-local function buildMenu(f,size,hp,damage,immune)
+local function buildMenu(f,size,hp,damage,immune,reactions,friends,enemies)
     local k=math.min((ScrW()-18)/956,(ScrH()-20)/448,.65+ScrH()/1440,2.15)
     local ui=menu.controls(k)
     local px,button,text,rect=ui.px,ui.button,ui.text,ui.rect
@@ -127,7 +127,16 @@ local function buildMenu(f,size,hp,damage,immune)
     for i,opt in ipairs({{"人类",30},{"原版",100},{"城市巨型",667}}) do
         button(f,220+(i-1)*108,83,100,28,opt[1],function()scale:set(opt[2])end,function()return v.size==opt[2]end)
     end
-    local toggle=button(f,435,248,101,27,"无伤",function()immune=not immune end)
+    button(f,220,326,153,25,"正方始终友好",function()friends=not friends end,function()return friends end)
+    button(f,383,326,153,25,"反派主动攻击",function()enemies=not enemies end,function()return enemies end)
+    local modes={"原版","按伤害","关闭"}
+    local react=button(f,405,248,131,27,"受击动作",function()reactions=(reactions+1)%3 end)
+    function react:Paint(w,h)
+        local col=menu.button(w,h,reactions~=0,self:IsHovered())
+        draw.SimpleText(L(modes[reactions+1]),ui.note,w/2,h/2,col,1,1)
+    end
+    menu.tip(react,"按伤害时，单次低于生命上限的 1.5% 不触发硬直。关闭仍会扣血。")
+    local toggle=button(f,199,248,81,27,"无伤",function()immune=not immune end)
     function toggle:Paint(w,h)
         local col=menu.button(w,h,immune,self:IsHovered())
         draw.SimpleText(L(immune and "开启" or "关闭"),ui.note,w/2,h/2,col,1,1)
@@ -173,14 +182,14 @@ local function buildMenu(f,size,hp,damage,immune)
         text("生命倍率",104,186)
         text("伤害倍率",104,223)
         text("无伤",104,261)
-        text("保留受击动作",220,261,ui.tiny,c.muted)
+        text("受击动作",296,261,ui.note)
         rect(104,286,432,1,c.line)
         text("屏幕震动",104,311)
-        text("仅自己生效   0 关闭   100 原版强度",104,338,ui.tiny,c.muted)
+        text("对玩家",104,338,ui.note)
         text("个人设置优先",104,394,ui.tiny,c.muted)
     end
     button(f,221,378,143,33,"重置为原版",function()
-        scale:set(100) health:set(100) power:set(100) shake:set(100) immune=false
+        scale:set(100) health:set(100) power:set(100) shake:set(100) immune=false reactions=0 friends=false enemies=false
     end)
     local apply=button(f,377,378,159,33,"应用到全体",function()
         RunConsoleCommand("ufe_screen_shake",tostring(v.shake))
@@ -190,6 +199,8 @@ local function buildMenu(f,size,hp,damage,immune)
         net.WriteUInt(v.hp,20)
         net.WriteUInt(v.damage,14)
         net.WriteBool(immune)
+        net.WriteUInt(reactions,2)
+        net.WriteBool(friends) net.WriteBool(enemies)
         net.SendToServer()
     end,nil,"apply")
     menu.tip(apply,"设置场上和之后生成的角色，个人设置优先。")
@@ -206,6 +217,6 @@ net.Receive("ufe_tune",function()
     end
     local f=vgui.Create("DFrame")
     view=f
-    buildMenu(f,size,hp,damage,immune)
+    buildMenu(f,size,hp,damage,immune,net.ReadUInt(2),net.ReadBool(),net.ReadBool())
 end)
 end

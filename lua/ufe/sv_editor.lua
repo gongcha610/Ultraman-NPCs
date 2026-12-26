@@ -45,6 +45,23 @@ tune.open=rosterFor
 local function damaging(sp)
     return sp[4]>0 and sp[7].kind~="pacify"
 end
+local function preference(e)
+    return "ufe_respawn_"..e.UFEId
+end
+local function skillSlots(e)
+    local skills={}
+    for id,sp in pairs(e.UFEData.skills) do skills[id]=damaging(sp) end
+    return skills
+end
+hook.Add("PlayerSpawnedNPC","ufe_saved_character",function(ply,e)
+    if not IsValid(e) or not e.IsUFE or e.UFEDead or not e.UFEData or e.UFEReinforcement then return end
+    local raw=ply:GetPData(preference(e))
+    if not raw then return end
+    local v=util.JSONToTable(raw)
+    if not istable(v) then return end
+    e:UFEEdit(sheet.clean(v,skillSlots(e)))
+end)
+
 local function reply(ply,e,op)
     local own=e.UFEPersonal
     local v=sheet.clean(own or tune.defaults(),{})
@@ -67,6 +84,7 @@ local function reply(ply,e,op)
         net.WriteString(sp[7].area or "one")
     end
     sheet.write(v)
+    net.WriteBool(ply:GetPData(preference(e))~=nil)
     net.Send(ply)
 end
 
@@ -144,11 +162,11 @@ net.Receive("ufe_personal",function(bits,ply)
     end
     if op==1 then
         local current,energy=net.ReadUInt(24),net.ReadUInt(7)
-        local skills={}
-        for id,sp in pairs(e.UFEData.skills) do skills[id]=damaging(sp) end
-        local v=sheet.read(skills)
+        local v=sheet.read(skillSlots(e))
+        if net.ReadBool() then ply:SetPData(preference(e),util.TableToJSON(v))
+        else ply:RemovePData(preference(e)) end
         e:UFEEdit(v,current>0 and current or nil,energy<=100 and energy or nil)
-    elseif op==2 then e:UFEEdit()
+    elseif op==2 then ply:RemovePData(preference(e)) e:UFEEdit()
     elseif op~=0 then return end
     reply(ply,e,op)
 end)

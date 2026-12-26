@@ -167,6 +167,14 @@ local function plume(v,a,b,phase,s,col,fade)
         local angle=i*2.4+phase*3
         p=p+(v.ent:GetRight()*math.cos(angle)+Vector(0,0,math.sin(angle)))*w*.115
         local alpha=fade*(1-t*t)
+        if v.fx=="flame" then
+            p.z=p.z+w*t*.27
+            sprite("glow",p,w*1.75,w*1.75,Color(255,78,8,92*alpha))
+        elseif v.fx=="ice" then
+            p.z=p.z-w*t*.21
+            local edge=p+v.ent:GetRight()*math.sin(angle*2)*w*.34
+            sprite("stars",edge,w*.14,w*.25,Color(205,245,255,218*alpha))
+        end
         if fire then
             local idx=math.floor(t*11)
             sprite("blaze_"..idx,p,w*1.35,w*1.35,Color(255,235,197,232*alpha))
@@ -199,6 +207,10 @@ end
 local function shaft(v,a,b,phase,width,col,fade,s)
     if a==b then return end
     local fx=v.fx
+    if fx=="flame" or fx=="ice" then
+        plume(v,a,b,phase,s,col,fade)
+        return
+    end
     if effects.original(v,a,b,phase,col,fade,s) then
         if jet[fx] then plume(v,a,b,phase,s,col,fade) end
         return

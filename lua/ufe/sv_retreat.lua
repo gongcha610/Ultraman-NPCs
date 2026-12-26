@@ -134,7 +134,9 @@ function ENT:UFERetreat(now,foe)
         if not self:UFECanFlee(foe,count) then self.UFENextRetreat=now+.45 return end
         w={foe=foe,limit=now+5.5,healed=0}
         self.UFEFlee=w
-        if shelter(self,w,(self:GetPos()-foe:GetPos()):Angle().y,now) then return true end
+        if self:UFEUltraBody() then
+            if self:UFEFlyAway(foe,now) then self.UFEFlee=nil return true end
+        elseif shelter(self,w,(self:GetPos()-foe:GetPos()):Angle().y,now) then return true end
     end
     local p=self:GetPos()
     if w.hidden then

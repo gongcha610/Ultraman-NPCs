@@ -42,9 +42,9 @@ return function(e,foe,now,flight)
     end
     local frames=d.clips[id][1]-1
     local duration=enemy and 1.82 or def.hero and 1.26 or 1.66
-    local speed=math.Clamp(frames/(duration*def.fps),.84,2.7)
+    local speed=math.Clamp(frames/(duration*def.fps),.84,1.45)
     if not e:UFEPlay(id,"intro",speed) then return end
-    e.UFEIntro={land=land,limit=land and 2.6 or duration+.15}
+    e.UFEIntro={land=land,limit=math.max(duration+.15,math.min(5,frames/(speed*def.fps)+.1))}
     if light then e:SetNWFloat("UFEArrival",now) end
     return true
 end

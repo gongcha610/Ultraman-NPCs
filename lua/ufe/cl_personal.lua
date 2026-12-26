@@ -24,6 +24,7 @@ local function send(r,op)
         net.WriteUInt(r.current or 0,24)
         net.WriteUInt(r.energy or 127,7)
         sheet.write(sheet.clean(r.v,r.damage))
+        net.WriteBool(r.remember==true)
     end
     net.SendToServer()
 end
@@ -217,7 +218,8 @@ local function open(rows,focus)
             nameText=""
             save()
         end)
-        local p=scroll(page,12,142,418,162)
+        button(page,12,306,418,30,"再次生成该角色时沿用个人设置",function()r.remember=not r.remember end,function()return r.remember end)
+        local p=scroll(page,12,142,418,154)
         local i=0
         for key,data in SortedPairs(presets) do
             if isstring(key) and key:sub(1,2)=="p:" and istable(data) and istable(data.v) and roster[data.key] then
@@ -248,7 +250,7 @@ local function open(rows,focus)
             text("本机预设",15,83,label,gold)
             text("当前生命和能量不保存",417,83,tiny,ice,2)
             if i==0 then text("还没有保存的预设",220,212,note,ice,1) end
-            text("跨角色载入时，保留当前角色的专属招式倍率。",14,326,note,ice)
+
         end
     end
     rebuild=function()
@@ -405,6 +407,7 @@ net.Receive("ufe_personal",function()
     end
     table.sort(r.moves,function(a,b)return a.id<b.id end)
     r.v=sheet.read(r.damage)
+    r.remember=net.ReadBool()
     r.cap=r.v.hp
     active:sync(r,op)
 end)

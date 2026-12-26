@@ -1654,7 +1654,7 @@ local function power(v,seconds)
                     reach=math.max(d.r*1.5,d.h*.35)*target:GetModelScale()
                 end
             end
-            dest=rayClock.endpoint(v,origin,dest,contact,reach)
+            if not v.shieldT then dest=rayClock.endpoint(v,origin,dest,contact,reach) end
             local wall=util.TraceLine({start=origin,endpos=dest,filter={e,v.target,v.partner},mask=MASK_SOLID})
             if wall.Hit then dest=wall.HitPos end
             origin,dest=rayClock.launchPoint(v,origin,dest)

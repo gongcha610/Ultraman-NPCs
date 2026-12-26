@@ -105,6 +105,17 @@ end
 local function bind(body,e)
     e.UFEBody=body
     body.UFEActor=e
+    body:AddCallback("PhysicsCollide",function(_,hit)
+        if not IsValid(e) or e.UFESize<=1 or not e.UFESettled or e.UFEBody~=body or not hit.HitEntity or not hit.HitEntity:IsWorld()
+            or hit.OurOldVelocity.z>-360 or CurTime()<(e.UFEBodyImpact or 0) then return end
+        local tr=util.TraceLine({start=hit.HitPos+up*8,endpos=hit.HitPos-up*12,mask=MASK_SOLID_BRUSHONLY})
+        if tr.Hit and tr.HitNormal.z>.55 then
+            e.UFEBodyImpact=CurTime()+.65
+            timer.Simple(0,function()
+                if IsValid(e) and IsValid(body) and e.UFEBody==body then e:UFESlam(tr,1.5) end
+            end)
+        end
+    end)
     body:SetNWString("UFEBody",e.UFEId)
     body:SetNWString("UFESkin",e:GetUFEColorway())
     body:SetNWFloat("UFEBodyScale",e.UFESize)
@@ -180,12 +191,24 @@ function ENT:UFEBedside()
     local s=self.UFESize
     local r=self.UFEDef.r
     local at=b:GetPos()
-    local tr=util.TraceLine({start=at+up*8*s,endpos=at-up*93*s,filter={self,b},mask=MASK_NPCSOLID})
-    if tr.StartSolid or not tr.Hit or tr.HitNormal.z<.64 or tr.HitSky then return end
-    local p=tr.HitPos+up*2
-    local check=util.TraceHull({start=p,endpos=p+up,mins=Vector(-r,-r,0),maxs=Vector(r,r,self.UFEDef.h),
-        filter={self,b},mask=MASK_NPCSOLID})
-    if not check.Hit and not check.StartSolid then return p end
+    local filter={self,b}
+    local function spot(q)
+        local tr=util.TraceLine({start=q+up*8*s,endpos=q-up*93*s,filter=filter,mask=MASK_NPCSOLID})
+        if tr.StartSolid or not tr.Hit or tr.HitNormal.z<.64 or tr.HitSky then return end
+        local p=tr.HitPos+up*2
+        local check=util.TraceHull({start=p,endpos=p+up,mins=Vector(-r,-r,0),maxs=Vector(r,r,self.UFEDef.h),
+            filter=filter,mask=MASK_NPCSOLID})
+        if not check.Hit and not check.StartSolid then return p end
+    end
+    local direct=spot(at)
+    if direct then return direct end
+    for i=0,7 do
+        local q=at+Angle(0,45*i,0):Forward()*(2*r+10*s)
+        if not util.TraceLine({start=at,endpos=q,mask=MASK_NPCSOLID_BRUSHONLY,filter=filter}).Hit then
+            local p=spot(q)
+            if p then return p end
+        end
+    end
 end
 
 function ENT:UFEWakeBody(pos,hp)

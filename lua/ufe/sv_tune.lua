@@ -5,12 +5,19 @@ local function limits(v)
         size=math.Clamp(math.Round(tonumber(v.size) or 100),10,5000),
         hp=math.Clamp(math.Round(tonumber(v.hp) or 100),1,10000),
         damage=math.Clamp(math.Round(tonumber(v.damage) or 100),0,10000),
-        immune=v.immune==true
+        immune=v.immune==true,
+        friends=v.friends==true,enemies=v.enemies==true,
+        reactions=math.Clamp(math.Round(tonumber(v.reactions) or 0),0,2)
     }
 end
 local defaults=limits(util.JSONToTable(file.Read(path,"DATA") or "{}") or {})
 
 local otherForms={asc_mag=true,asc_dda=true,asc_pba=true,fe3_mag=true,fe0_baba=true,fe3_dada=true,fe3_evil=true,fe3_idyna=true,fe3_dsev=true,fer_cman=true,fer_csev=true,fer_ctaro=true}
+local rivals={fe3_evil=true,fe3_idyna=true,fe3_dsev=true,fer_cman=true,fer_csev=true,fer_ctaro=true}
+function ENT:UFEUltraBody()
+    local k=self.UFENative or self.UFEId
+    return rivals[k] or roster[k].hero and not roster[k].allyBeast
+end
 function ENT:UFECanResize()
     local k=self.UFENative or self.UFEId
     return roster[k].hero and not roster[k].allyBeast or roster[k].n=="bal" or otherForms[k]
@@ -186,6 +193,8 @@ end
 
 function ENT:UFEApplyTuning(custom,current)
     local v=custom or defaults
+    self.UFEFriends,self.UFEEnemies=defaults.friends,defaults.enemies
+    self.UFEReactions=defaults.reactions
     self.UFEPersonal=custom
     self.UFEPressure,self.UFENextCount,self.UFERiseGuard=nil,nil,nil
     self.UFEGod=custom and v.god or false
@@ -240,6 +249,8 @@ local function open(ply,e,saved)
     net.WriteUInt(defaults.hp,20)
     net.WriteUInt(defaults.damage,14)
     net.WriteBool(defaults.immune)
+    net.WriteUInt(defaults.reactions,2)
+    net.WriteBool(defaults.friends) net.WriteBool(defaults.enemies)
     net.Send(ply)
 end
 hook.Add("UFEOpenTuner","ufe_tune_menu",open)
@@ -252,9 +263,15 @@ net.Receive("ufe_tune",function(_,ply)
     if not allowed(ply,e) then return end
     ply.UFETuneNext=SysTime()+.08
     if op<2 then open(ply,e) return end
-    defaults=limits({size=net.ReadUInt(13),hp=net.ReadUInt(20),damage=net.ReadUInt(14),immune=net.ReadBool()})
+    defaults=limits({size=net.ReadUInt(13),hp=net.ReadUInt(20),damage=net.ReadUInt(14),immune=net.ReadBool(),reactions=net.ReadUInt(2),
+        friends=net.ReadBool(),enemies=net.ReadBool()})
     file.Write(path,util.TableToJSON(defaults))
     for _,npc in ipairs(ents.FindByClass("npc_ufe_*")) do
+        if npc.IsUFE then
+            npc.UFEReactions=defaults.reactions
+            npc.UFEFriends,npc.UFEEnemies=defaults.friends,defaults.enemies
+            npc.UFENextSearch=0
+        end
         if npc.IsUFE and npc.UFEData and not npc.UFEPersonal and not npc.UFEDead and npc:Health()>0 then npc:UFEApplyTuning() end
     end
     open(ply,nil,true)

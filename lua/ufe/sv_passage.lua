@@ -2,7 +2,7 @@ return function(ENT,forms)
 local small=.30
 
 local function ultra(e)
-    return e.UFEDef.hero and not e.UFEDef.allyBeast
+    return e:UFEUltraBody() or e.UFEDef.hero and not e.UFEDef.allyBeast
 end
 
 local function hull(e,from,to,size,filter)
@@ -104,6 +104,7 @@ function ENT:UFEFitRoom(spawning)
         self:SetPos(q)
         return
     end
+    if not spawning then return end
     if not self:UFEBlockedSize(self.UFESize) or hull(self,p,p,small,fixed).Hit then return end
     self.UFECompact={entry=p,size=self.UFESize}
     self.UFESize,self.UFEDoorShot=small,nil

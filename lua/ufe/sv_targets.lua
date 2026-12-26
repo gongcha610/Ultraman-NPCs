@@ -28,6 +28,19 @@ end
 -- Match the five different damage scales against Source NPCs. Count a
 -- multi-hit skill as one attack, paying only for the frames that connected.
 local jab={fe3=14,fer=12,fe0=12,nx=35,asc=320}
+
+function ENT:UFEPlantHit(foot)
+    local foe=self.UFETarget
+    if self.UFESize<=1 or self.UFEViewing or self.UFEDead or self.UFEPaused
+        or self.UFEState~="walk" and self.UFEState~="run" or CurTime()<(self.UFENextCrush or 0)
+        or not IsValid(foe) or foe.IsUFE or foe:IsPlayer() or not self:UFETowersOver(foe) then return end
+    local sole=Vector(foot.x,foot.y,self:GetPos().z+3)
+    local point=foe:NearestPoint(sole)
+    if math.abs(point.z-sole.z)>18 or (point-sole):Length2D()>17*self.UFESize then return end
+    if util.TraceLine({start=sole,endpos=point,filter={self,foe},mask=MASK_SOLID}).Hit then return end
+    self.UFENextCrush=CurTime()+.55
+    self:UFEHit(foe,point,jab[self.UFEDef.g],5,36,false)
+end
 local armor={npc_strider=true,npc_helicopter=true,npc_combinegunship=true}
 function ENT:UFEArmored(e)
     return not e.IsUFE and e.GetClass and armor[e:GetClass()]
