@@ -3,17 +3,65 @@ local path="ufe_duel_tuning.txt"
 local function limits(v)
     return {
         size=math.Clamp(math.Round(tonumber(v.size) or 100),10,5000),
+        fixed=math.Clamp(math.Round(tonumber(v.fixed) or 0),0,9999999),
         hp=math.Clamp(math.Round(tonumber(v.hp) or 100),1,10000),
         damage=math.Clamp(math.Round(tonumber(v.damage) or 100),0,10000),
+        toughness=math.Clamp(math.Round(tonumber(v.toughness) or 100),25,2000),
+        incoming=math.Clamp(math.Round(tonumber(v.incoming) or 100),0,1000),
+        smallMelee=v.smallMelee==true,
         immune=v.immune==true,
+        keep=v.keep==true,
+        intro=v.intro~=false,idle=v.idle~=false,autoHost=v.autoHost~=false,
+        seconds=math.Clamp(math.Round(tonumber(v.seconds) or 120),10,3600),
+        revive=math.Clamp(math.Round(tonumber(v.revive) or 0),0,100),
         friends=v.friends==true,enemies=v.enemies==true,
         reactions=math.Clamp(math.Round(tonumber(v.reactions) or 0),0,2)
     }
 end
 local defaults=limits(util.JSONToTable(file.Read(path,"DATA") or "{}") or {})
 
+-- Use a named timer per body so changing the option can cancel an old expiry.
+local function lifetime(body)
+    local id="ufe_body_"..body:EntIndex()
+    timer.Remove(id)
+    local pause=body:GetNWFloat("UFEBodyPaused",0)
+    body:SetNWFloat("UFEBodyUntil",defaults.keep and 1e9 or (pause>0 and pause or CurTime())+defaults.seconds)
+    if not defaults.keep then
+        timer.Create(id,defaults.seconds,1,function() if IsValid(body) then body:Remove() end end)
+        if pause>0 then timer.Pause(id) end
+    end
+    body:CallOnRemove("ufe_expiry",function() timer.Remove(id) end)
+end
+hook.Add("UFEBodyLanded","ufe_expiry",lifetime)
+hook.Add("UFEBodyPose","ufe_expiry",function(body,hold)
+    local id="ufe_body_"..body:EntIndex()
+    local pause=body:GetNWFloat("UFEBodyPaused",0)
+    body:SetNWFloat("UFEBodyPaused",hold and CurTime() or 0)
+    if hold then
+        if timer.Exists(id) then timer.Pause(id) end
+    elseif pause>0 then
+        local dt=CurTime()-pause
+        if timer.Exists(id) then
+            body:SetNWFloat("UFEBodyUntil",body:GetNWFloat("UFEBodyUntil")+dt)
+            timer.UnPause(id)
+        end
+        local start=body:GetNWFloat("UFERevive",0)
+        if start>0 then body:SetNWFloat("UFERevive",start+dt) end
+    end
+end)
+
+function ENT:UFEAutoHost(key)
+    if defaults.autoHost then return defaults.size/100,roster[key] end
+end
+
+function ENT:UFEReviveHP(gain)
+    if defaults.revive==0 then return gain end
+    return math.max(1,math.Round(self:GetMaxHealth()*defaults.revive/100))
+end
+
 local otherForms={asc_mag=true,asc_dda=true,asc_pba=true,fe3_mag=true,fe0_baba=true,fe3_dada=true,fe3_evil=true,fe3_idyna=true,fe3_dsev=true,fer_cman=true,fer_csev=true,fer_ctaro=true}
-local rivals={fe3_evil=true,fe3_idyna=true,fe3_dsev=true,fer_cman=true,fer_csev=true,fer_ctaro=true}
+local rivals={fe3_evil=true,fe3_idyna=true,fe3_dsev=true,fer_cman=true,fer_csev=true,fer_ctaro=true,
+    nx_mst=true,nx_twi=true,nx_fst=true,nx_zag=true,asc_bla=true,asc_enp=true,asc_amb=true}
 function ENT:UFEUltraBody()
     local k=self.UFENative or self.UFEId
     return rivals[k] or roster[k].hero and not roster[k].allyBeast
@@ -37,10 +85,15 @@ local function humanPace(e)
     return e.UFESize==.30 or e.UFECompact and e.UFEDef.h<=73
 end
 
+-- A pursuer at the same running speed would otherwise keep the full hull blocked.
+local function clearingRoom(e)
+    return e.UFECompact and e.UFECompact.exit and IsValid(e.UFETarget) and e.UFETarget.UFETarget==e
+end
+
 function ENT:UFEGroundSpeed(base)
     local speed=base*self.UFESize
     if humanPace(self) then
-        if self.UFEState=="run" then speed=210
+        if self.UFEState=="run" then speed=clearingRoom(self) and 300 or 210
         elseif self.UFEIndex==self.UFEData.motion.walk then speed=76
         else speed=58 end
     end
@@ -60,7 +113,7 @@ function ENT:UFETravelRate(id,state,rate)
         return rate*math.Clamp(math.sqrt(pace),.8,1.15)
     end
     if not humanPace(self) or id~=d.motion.walk and id~=d.motion.run then return rate end
-    local seconds=state=="run" and .60 or 1
+    local seconds=state=="run" and (clearingRoom(self) and .50 or .60) or 1
     return math.Clamp((d.clips[id][1]-1)/(self.UFEDef.fps*seconds),.55,1.75)*(self.UFEWaterPace or 1)*adjust
 end
 
@@ -100,10 +153,10 @@ function ENT:UFEHullStep()
 end
 
 -- Allegiance is per actor. Never put it in a shared roster or clip table.
-local function allegiance(self)
+function ENT:UFEAllegiance()
     local native=roster[self.UFENative or self.UFEId]
     local side=self.UFEPersonal and self.UFEPersonal.side
-    local friendly=side==1 or side~=2 and native.hero
+    local friendly=self.UFEEscort~=nil or side==1 or side~=2 and native.hero
     self.UFEDef.hero=friendly
     self.UFEDef.allyBeast=friendly and (native.allyBeast or not native.hero) or false
 end
@@ -176,7 +229,7 @@ function ENT:UFEApplySize(duration,curve)
     local r,h=self:UFEHullAt(s)
     self.UFEDef=setmetatable({h=h,r=r,front=d.front*s},{__index=d})
     self:UFEHullStep()
-    allegiance(self)
+    self:UFEAllegiance()
     if self.UFEPersonal and self.UFEPersonal.mana and d.gauge then self.UFEGauge=d.gauge[#d.gauge] end
     local human=humanPace(self)
     self.UFEHumanStep=human and 18 or nil
@@ -195,17 +248,20 @@ function ENT:UFEApplyTuning(custom,current)
     local v=custom or defaults
     self.UFEFriends,self.UFEEnemies=defaults.friends,defaults.enemies
     self.UFEReactions=defaults.reactions
+    self.UFEToughness=(v.toughness or defaults.toughness)/100
+    self.UFEIntroActs,self.UFEIdleActs=defaults.intro,defaults.idle
     self.UFEPersonal=custom
+    self.UFEChipTarget=nil
     self.UFEPressure,self.UFENextCount,self.UFERiseGuard=nil,nil,nil
     self.UFEGod=custom and v.god or false
     self.UFEImmune=self.UFEGod or v.immune
     self.UFERegenCarry,self.UFERegenTime=0,nil
     if not custom then self.UFEFormSkills=nil end
-    if self.UFESize then allegiance(self) end
+    if self.UFESize then self:UFEAllegiance() end
     if self.UFEGod then self.UFEStagger,self.UFEPush,self.UFEHeldBy=0,nil,nil end
     self.UFEDamageScale=v.damage/100
     local base=roster[self.UFENative or self.UFEId].hp
-    local maximum=custom and v.hp or math.max(1,math.Round(base*v.hp/100))
+    local maximum=custom and v.hp or v.fixed>0 and v.fixed or math.max(1,math.Round(base*v.hp/100))
     local old=self:GetMaxHealth()
     local hp=maximum
     if self.UFESize and old>0 then hp=math.Round(maximum*self:Health()/old) end
@@ -233,14 +289,15 @@ function ENT:UFEApplyTuning(custom,current)
 end
 
 util.AddNetworkString("ufe_tune")
-local function allowed(ply,e)
+local function allowed(ply,e,driving)
     if not IsValid(ply) then return false end
-    if e~=nil and (not IsValid(e) or not e.IsUFE or not e.UFEData or e.UFEDead or e:Health()<=0) then return false end
+    if e~=nil and (not IsValid(e) or not (e.IsUFE and e.UFEData or e.UFEUnit and (driving or not e.UFEUnit.passive))
+        or e.UFEDead or e:Health()<=0) then return false end
     return game.SinglePlayer() or ply:IsAdmin() or (e~=nil and e:GetCreator()==ply)
 end
 
 local editor={allowed=allowed,defaults=function() return defaults end}
-local function open(ply,e,saved)
+local function open(ply,e,saved,sizeOnly)
     if not allowed(ply,e) then return end
     if e then editor.open(ply,e) return end
     net.Start("ufe_tune")
@@ -249,32 +306,64 @@ local function open(ply,e,saved)
     net.WriteUInt(defaults.hp,20)
     net.WriteUInt(defaults.damage,14)
     net.WriteBool(defaults.immune)
+    if saved then net.WriteBool(sizeOnly==true) end
     net.WriteUInt(defaults.reactions,2)
     net.WriteBool(defaults.friends) net.WriteBool(defaults.enemies)
+    net.WriteUInt(defaults.fixed,24)
+    net.WriteBool(defaults.keep)
+    net.WriteUInt(defaults.seconds,12)
+    net.WriteUInt(defaults.revive,7)
+    net.WriteBool(defaults.intro) net.WriteBool(defaults.idle) net.WriteBool(defaults.autoHost)
+    net.WriteUInt(defaults.toughness,11)
+    net.WriteUInt(defaults.incoming,10) net.WriteBool(defaults.smallMelee)
     net.Send(ply)
 end
 hook.Add("UFEOpenTuner","ufe_tune_menu",open)
 
-net.Receive("ufe_tune",function(_,ply)
+net.Receive("ufe_tune",function(length,ply)
     local op=net.ReadUInt(3)
-    if op>2 or SysTime()<(ply.UFETuneNext or 0) then return end
+    if op>3 or SysTime()<(ply.UFETuneNext or 0) then return end
     local e
     if op==1 then e=net.ReadEntity() end
     if not allowed(ply,e) then return end
     ply.UFETuneNext=SysTime()+.08
     if op<2 then open(ply,e) return end
-    defaults=limits({size=net.ReadUInt(13),hp=net.ReadUInt(20),damage=net.ReadUInt(14),immune=net.ReadBool(),reactions=net.ReadUInt(2),
-        friends=net.ReadBool(),enemies=net.ReadBool()})
+    local before=defaults
+    if op==3 then
+        -- A size shortcut must not commit the other sliders in an open editor.
+        local size=net.ReadUInt(13)
+        if size~=30 and size~=100 and size~=667 then return end
+        defaults.size=size
+    else
+        local settings={size=net.ReadUInt(13),hp=net.ReadUInt(20),damage=net.ReadUInt(14),immune=net.ReadBool(),reactions=net.ReadUInt(2),
+            friends=net.ReadBool(),enemies=net.ReadBool(),fixed=net.ReadUInt(24),
+            keep=before.keep,seconds=before.seconds,revive=before.revive,intro=before.intro,idle=before.idle,autoHost=before.autoHost,
+            toughness=before.toughness,incoming=before.incoming,smallMelee=before.smallMelee}
+        if net.BytesLeft()>=3 then
+            settings.keep,settings.seconds,settings.revive=net.ReadBool(),net.ReadUInt(12),net.ReadUInt(7)
+            if length>=101 then settings.intro,settings.idle=net.ReadBool(),net.ReadBool() end
+            if length>=102 then settings.autoHost=net.ReadBool() end
+            if length>=113 then settings.toughness=net.ReadUInt(11) end
+            if length>=124 then settings.incoming,settings.smallMelee=net.ReadUInt(10),net.ReadBool() end
+        end
+        defaults=limits(settings)
+        if defaults.keep~=before.keep or defaults.seconds~=before.seconds then
+            for _,body in ipairs(ents.FindByClass("prop_ragdoll")) do
+                if body:GetNWFloat("UFEBodyUntil",0)>0 then lifetime(body) end
+            end
+        end
+    end
     file.Write(path,util.TableToJSON(defaults))
     for _,npc in ipairs(ents.FindByClass("npc_ufe_*")) do
         if npc.IsUFE then
             npc.UFEReactions=defaults.reactions
+            npc.UFEIntroActs,npc.UFEIdleActs=defaults.intro,defaults.idle
             npc.UFEFriends,npc.UFEEnemies=defaults.friends,defaults.enemies
             npc.UFENextSearch=0
         end
         if npc.IsUFE and npc.UFEData and not npc.UFEPersonal and not npc.UFEDead and npc:Health()>0 then npc:UFEApplyTuning() end
     end
-    open(ply,nil,true)
+    open(ply,nil,true,op==3)
 end)
 return editor
 end

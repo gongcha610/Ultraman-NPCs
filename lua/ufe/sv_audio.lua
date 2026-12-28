@@ -26,9 +26,19 @@ local extra={
     fe0_vaki={"fe0/298","fe0/296","fe0/297"},fe0_temp={758,76,201},
     fe0_baba={472,473,253},fe0_bk={489,470,493},fe0_hipo={757,608,501},
     fe0_mebi={91,759,267},fe0_dady={182,135,607},fe0_ele={758,242,759},
-    asc_bla={[2]=622,[3]=621},asc_pze={[3]=507}
+    asc_bla={[2]=622,[3]=621},asc_pze={[3]=507},
+    -- PS2 character banks include voices and a few launches. Fill just the
+    -- missing discharge cues, leaving the claw shots and palm bursts intact.
+    ps04_ultra={92,91},ps04_ultraj={135,137,91,"contact/air"},ps04_baltan2={[2]=425},
+    ps04_aboras={96,96},ps04_banila={470},ps04_bemular={76},ps04_blackk={470},
+    ps04_geronimo={419,76,419,419},ps04_kemular={96,76,76,76,96},ps04_kings3={76,76},
+    ps04_redking={17},ps04_redking2={17},ps04_skydon={470},
+    ps04_neronga={437,437},ps04_ragon={76},ps04_pestar={470,470},ps04_zton={507,513}
 }
 extra.fe3_agul2=extra.fe3_agul
+extra.ps04_ultraa=extra.ps04_ultra
+extra.ps04_ultrac=extra.ps04_ultra
+extra.ps04_zofy=extra.fe0_zof
 
 local function add(c,frame,sample,level,pitch,stop)
     frame=math.max(0,math.floor(frame))
@@ -38,15 +48,16 @@ local function add(c,frame,sample,level,pitch,stop)
     table.insert(events,at,{frame,41,sample,level,pitch,stop})
 end
 
-local function audible(c)
+local function audible(c,before)
+    local limit=before and math.min(c[1],before) or c[1]
     for _,e in ipairs(c[3]) do
-        if (e[2]==16 or e[2]==17 or e[2]==41) and e[1]<c[1] then return true end
+        if (e[2]==16 or e[2]==17 or e[2]==41) and e[1]<limit then return true end
     end
 end
 
 audio.audible=audible
 
-local function power(key,c,sp,def)
+local function power(key,c,sp,def,id)
     local slot,style,fire,info=sp[1],sp[2],sp[3],sp[7]
     if fire>=c[1] then return end -- Rebirth holds a two-frame pose through the shot.
     if info.kind=="defense" and not info.reflect then
@@ -54,6 +65,7 @@ local function power(key,c,sp,def)
         return
     end
     local shot=extra[key] and extra[key][slot]
+    if def.release and def.release[id] then shot="dx/"..def.release[id] end
     if def.g=="fer" and info.kind=="extra" and style~="rush" then
         if style=="ray" then shot=76 elseif not audible(c) then shot=419 end
     end
@@ -70,17 +82,88 @@ local function power(key,c,sp,def)
             if e[1]<=fire-def.fps*.25 then wind=false end
         end
     end
-    if wind then add(c,fire-def.fps*.82,"contact/gather",.46,99,true) end
-    if shot then add(c,fire,shot,.59,100,style=="ray" or style=="arc" or style=="heal") end
+    if shot and info.fx=="shell" then
+        for _,hit in ipairs(info.hits) do add(c,hit[1],shot,.59,100) end
+        return
+    end
+    if wind then add(c,fire-def.fps*.82,def.chargeSound and "dx/"..def.chargeSound or "contact/gather",.46,99,true) end
+    if shot and def.g=="dx" and style=="shot" and #info.hits>1 then
+        -- The arm cannon recording is a burst. The palm sample fires twice.
+        local stride=key=="dx_df" and 7 or key=="dx_baba" and 2 or 1
+        for i=1,#info.hits,stride do add(c,info.hits[i][1],shot,stride==1 and .33 or .54,100) end
+    elseif shot then
+        add(c,fire,shot,.59,100,style=="ray" or style=="arc" or style=="heal")
+    end
+end
+
+-- KOE, WARAI, BRES and mechanical calls in the FE3 index. A weapon,
+-- step or swing on the same clip must not suppress a missing voice.
+local fe3Call={}
+for _,r in ipairs({
+    {66,68},{77,82},{106,111},{124,128},{152,157},{184,186},{205,209},{228,230},{246,251},{278,283},
+    {307,312},{335,340},{365,370},{393,398},{426,429},{434,434},{439,439},{452,456},{462,462},{468,468},
+    {477,478},{487,488},{494,496},{502,504},{515,516},{519,524},{532,536},{547,555},{557,559},{566,573},
+    {578,588},{599,606},{613,618},{635,640},{647,651},{658,662},{675,679},{686,689},{699,702},{708,714},{749,751}
+}) do for i=r[1],r[2] do fe3Call[i]=true end end
+
+local function recorded(d,g,c)
+    for _,event in ipairs(c[3]) do
+        local op,id=event[2],event[3]
+        if (op==16 or op==17) and event[1]<c[1] and id>=38 and not (d.steps and d.steps[id]) then
+            if g=="fe3" then
+                if fe3Call[id] then return id end
+            elseif g=="nx" then
+                if id>=108 then return id end
+            elseif g~="asc" or id~=3517 then return id end
+        end
+    end
+end
+
+local function calls(d,def)
+    local m=d.motion
+    local function cue(j,at)
+        local c=d.clips[j]
+        if not c then return end
+        c.hasCall=recorded(d,def.g,c)
+        if not c.hasCall then c.callAt=math.max(0,math.min(at,c[1]-1)) end
+    end
+    d.painVoice=def.hurtSound or d.hurtCry
+    for _,id in ipairs(m.hurt) do
+        cue(id,0)
+        if not d.painVoice and d.clips[id].hasCall then d.painVoice={d.clips[id].hasCall,1.1} end
+    end
+    cue(m.fall,0)
+    d.painVoice=d.painVoice or (d.clips[m.fall].hasCall and {d.clips[m.fall].hasCall,1.25}) or d.idleSounds[1]
+    for _,pair in ipairs(d.falls) do cue(pair[1],0) end
+    for _,move in ipairs(d.throws) do cue(move[1],4) end
+    for _,move in ipairs(d.strikes) do
+        local at=move.windup or d.clips[move[1]][1]*.4
+        cue(move[1],math.floor(math.min(at*.5,def.fps*.18)))
+    end
+    for j,sp in pairs(d.skills) do
+        cue(j,math.floor(sp[3]-def.fps*.32))
+        if def.release and d.idleSounds[1] and def.release[j]==d.idleSounds[1][1] then
+            d.clips[j].hasCall,d.clips[j].callAt=def.release[j],nil
+        end
+    end
 end
 
 function audio.prepare(key,d,def)
     local m=d.motion
-    for j,sp in pairs(d.skills) do power(key,d.clips[j],sp,def) end
+    calls(d,def)
+    for j,sp in pairs(d.skills) do power(key,d.clips[j],sp,def,j) end
     for _,move in ipairs(d.strikes) do
         local c=d.clips[move[1]]
-        if not audible(c) then
-            local at=move.windup or c[1]*.4
+        local at=move.windup or c[1]*.4
+        if def.g=="nx" then
+            -- Nexus uses separate effort voices and swing effects. Leave the
+            -- impact to UFEHit so a miss never sounds like a connected blow.
+            local swing=false
+            for _,e in ipairs(c[3]) do
+                if (e[2]==16 or e[2]==17) and (e[3]==105 or e[3]==106) and e[1]<c[1] then swing=true break end
+            end
+            if not swing then add(c,math.min(c[1]-1,at-def.fps*.14),"nx/105",.32,114) end
+        elseif not audible(c) then
             local cue=move.power and move.power>=def.unit*.09 and 11 or 9
             -- Gaia a066 and Baltan a028/a029 end before their native swish.
             for _,e in ipairs(c[3]) do

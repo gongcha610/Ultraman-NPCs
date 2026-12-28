@@ -237,7 +237,7 @@ function menu.controls(k)
         function b:Paint(width,height)
             local col=menu.button(width,height,lit and lit(),self:IsHovered(),style)
             local face=(style=="tab" or style=="apply") and label or style=="close" and title or note
-            local s=menu.lang.text(name)
+            local s=menu.lang.text(b.UFELabel or name)
             surface.SetFont(face)
             if surface.GetTextSize(s)>width-(style=="apply" and height or 6) then face=tiny end
             draw.SimpleText(s,face,width/2,height/2,col,1,1)

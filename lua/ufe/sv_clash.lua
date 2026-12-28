@@ -44,12 +44,14 @@ end
 
 function duel.rest(e,now)
     if not e.UFEReserve then return end
-    local dt=now-e.UFERestAt
-    if dt<=0 then return end
-    e.UFERestAt=now
     local state=e.UFEState
+    -- A pilot using the Rebirth layout can hold charge on a reserve-only fighter.
+    local gather=e.UFEDriver and e.UFEDriver.gather and state=="idle" and not e.UFEClash
+    local dt=now-(gather and e.UFEGaugeTime or e.UFERestAt)
+    if dt<=0 then return end
+    if now>e.UFERestAt then e.UFERestAt=now end
     if state=="idle" or state=="walk" or state=="rest" or state=="calm" then
-        e.UFEReserve=e.UFEReserve+math.min(dt,.12)*.05
+        e.UFEReserve=e.UFEReserve+math.min(dt,.12)*(gather and .2 or .05)
         if e.UFEReserve>=1 then e.UFEReserve,e.UFERestAt=nil,nil end
     end
 end
@@ -71,7 +73,7 @@ local function opposed(a,b)
     if not IsValid(b) or not b.IsUFE or b.UFEDead or b.UFEAway or b.UFEViewing
         or a.UFEDead or a.UFEAway or a.UFEViewing
         or a.UFETarget~=b or b.UFETarget~=a or a.UFEDef.hero==b.UFEDef.hero
-        or a.UFEDef.allyBeast or b.UFEDef.allyBeast or a.UFEPair or b.UFEPair then return false end
+        or a.UFEPair or b.UFEPair then return false end
     local span=a:GetPos():Distance(b:GetPos())
     local s=math.max(a.UFESize,b.UFESize)
     return span>a.UFEDef.r+b.UFEDef.r+159*s and span<1390*s
@@ -85,7 +87,8 @@ end
 -- The slower attack starts first. Reserve only the next available counter,
 -- leave the original cast rates and the rest of each move queue intact.
 function duel.plan(a,b,id,now,nextMove,castRate,cast)
-    if not duel.beam(a,id) or not opposed(a,b) or b.UFEClashReply
+    if not duel.beam(a,id) or not opposed(a,b) or b.UFEDriver and b.UFEDriver.pilot
+        or b.UFEClashReply or b.UFEHullChange
         or now<b.UFENextSpecial or math.random()>.74
         or b.UFEState~="idle" and b.UFEState~="walk" and b.UFEState~="run" then return end
     nextMove(b,"finishers")
@@ -124,8 +127,9 @@ function duel.reply(b,now,cast)
     local r=b.UFEClashReply
     local a=r.lead
     local q=b.UFEQueues and b.UFEQueues.finishers
-    if not opposed(b,a) or a.UFEGeneration~=r.serial or a.UFEState~="special"
-        or b.UFEState~="guard" and b.UFEState~="idle" or not q or q[#q]~=r.id then
+    if b.UFEDriver and b.UFEDriver.pilot or not opposed(b,a) or a.UFEGeneration~=r.serial or a.UFEState~="special"
+        or b.UFEState~="guard" and b.UFEState~="idle" or not q or q[#q]~=r.id
+        or b.UFEData.skills[r.id][7].cost>b.UFEGauge then
         b.UFEClashReply=nil
         if b.UFEState=="guard" then b:UFEFinish() end
         return

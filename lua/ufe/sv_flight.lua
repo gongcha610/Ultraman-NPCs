@@ -6,9 +6,8 @@ local up=Vector(0,0,1)
 -- actor horizontally between the measured takeoff and touchdown frames.
 local flips={
     nx_nxj={271,28,270,225},nx_one={11,28,198,243},nx_twi={272,60,368,252},
+    asc_man={51,108,160,326},asc_leo={52,38,198,337},
     asc_nex={52,96,410,308},asc_max={52,26,230,208},
-    asc_abz={51,270,338,119},asc_acz={52,270,338,119},
-    asc_axe={51,270,338,119},asc_lmz={52,270,338,119},
     fe3_eity={443,26,107,141},fer_csev={9,96,315,159},fer_ncd={11,25,235,212}
 }
 
@@ -100,6 +99,40 @@ end
 local function clear(e,a,p,q)
     local tr=util.TraceHull({start=p,endpos=q,mins=a.mins,maxs=a.maxs,mask=MASK_NPCSOLID,filter=e})
     return not tr.StartSolid and not tr.Hit
+end
+
+-- Zero enters the combination on the ground, then flips back to fire.
+-- Only withdraw the distance actually travelled. A wall or a sidestep
+-- must not drag either fighter back to the original camera mark.
+function flight.opening(e,foe,previous,frame,advance)
+    if previous>=346 or e.UFEViewing or e.UFEPair then return end
+    local s=e.UFESize
+    local a=e.UFECastMove
+    local aimed=IsValid(foe) and not foe.UFEDead
+    if not a then
+        if not aimed and not e.UFEFreeAim then return end
+        local dir=e:GetForward()
+        local gap=aimed and (foe:GetPos()-e:GetPos()):Dot(dir) or 512*s
+        local reach=aimed and (foe.IsUFE and foe.UFEDef.front or 15)+76*s or 0
+        a={axis=dir,start=e:GetPos(),run=math.Clamp(gap-reach,0,512*s),moved=0}
+        e.UFECastMove=a
+    end
+    if frame>270 then
+        local travelled=math.max(0,(e:GetPos()-a.start):Dot(a.axis))
+        a.returning=a.returning or math.min(a.moved,travelled)
+        local back=math.min(travelled,a.returning*(ramp(frame,270,346)-ramp(previous,270,346)),930*s*engine.TickInterval())
+        if back>0 then advance(e,-a.axis,back) end
+    elseif previous<230 and (aimed or e.UFEFreeAim) then
+        local step=math.min(a.run*ramp(frame,18,94)-a.moved,930*s*engine.TickInterval())
+        if aimed then
+            local gap=(foe:GetPos()-e:GetPos()):Dot(a.axis)
+            local left=gap-(foe.IsUFE and foe.UFEDef.front or 15)-76*s
+            if frame>94 then step=math.min(left,105*s*engine.TickInterval()) end
+            step=math.min(step,left)
+            if step>0 and foe.IsUFE then step=-e:UFEOverlap(foe,a.axis,step) end
+        end
+        if step>0 then a.moved=a.moved+advance(e,a.axis,step) end
+    end
 end
 
 function flight.castStep(e,foe,window,previous,frame)
@@ -366,8 +399,9 @@ function flight.cross(e,foe,now,dist)
 end
 
 function flight.escape(e,foe,now)
-    if not e.UFEData.clips[904] or not e.UFEData.flight or e.UFEData.flight=="shot"
-        or now<(e.UFENextFlight or 0) or (e.UFEWaterDepth or 0)>0 then return end
+    -- A recent dive or patrol must not block the low-health retreat.
+    if not e.UFEData.clips[904] or e.UFEData.flight=="shot"
+        or now<(e.UFENextRetreat or 0) or (e.UFEWaterDepth or 0)>0 then return end
     local p,s,r=e:GetPos(),e.UFESize,e.UFEDef.r
     local heading=(p-foe:GetPos()):Angle().y
     local a={start=p,crossing=true,height=math.min(420*s,2200),mins=Vector(-r,-r,3*s),maxs=Vector(r,r,e.UFEDef.h+8*s)}
@@ -383,7 +417,7 @@ function flight.escape(e,foe,now)
             end
             if a.tip and e:UFEPlay(904,"flight",60*2.8/e.UFEDef.fps) then
                 e:SetAngles(dir)
-                e.UFENextFlight,e.UFENextRetreat=now+14,now+17
+                e.UFENextFlight,e.UFENextRetreat=math.max(e.UFENextFlight or 0,now+14),now+17
                 takeoff(e,a,now)
                 return true
             end
@@ -420,8 +454,10 @@ function flight.arrive(e,now)
 end
 
 function flight.depart(e)
-    if not e.UFEDef.hero or e.UFEDef.allyBeast or not e:UFERedTimer()
-        or not e.loco:IsOnGround() or e.UFEPair or e.UFEAirborne or enemyNear(e,e:GetPos()) then return end
+    if not e.UFEDef.hero or e.UFEDef.allyBeast or not e.UFEHost and not e:UFERedTimer()
+        or not e.loco:IsOnGround() or e.UFEPair or e.UFEAirborne then return end
+    -- A blocked route permits changing back in place. A live threat does not.
+    if enemyNear(e,e:GetPos()) then return false end
     local start=e:GetPos()
     for i=0,3 do
         local dir=Angle(0,e:GetAngles().y+90*i,0):Forward()

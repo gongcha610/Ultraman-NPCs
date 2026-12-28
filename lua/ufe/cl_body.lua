@@ -62,10 +62,15 @@ local function custom(b,key,s)
     return model
 end
 
+local function poseTime(b,now)
+    local pause=b:GetNWFloat("UFEBodyPaused",0)
+    return pause>0 and pause or now
+end
+
 local function draw(b,flags)
     local id=b:GetNWString("UFEBody","")
     if id=="" then b:DrawModel(flags) return end
-    local now=CurTime()
+    local now=poseTime(b,CurTime())
     local left=b:GetNWFloat("UFEBodyUntil",0)-now
     local flash=b:GetNWFloat("UFERevive",0)
     local s=b:GetNWFloat("UFEBodyScale",1)
@@ -112,12 +117,13 @@ end
 local function glow(now)
     for b,model in pairs(visible) do
         if IsValid(b) and IsValid(model) then
-            local left=b:GetNWFloat("UFEBodyUntil",0)-now
+            local at=poseTime(b,now)
+            local left=b:GetNWFloat("UFEBodyUntil",0)-at
             local start=b:GetNWFloat("UFERevive",0)
             local s=b:GetNWFloat("UFEBodyScale",1)
             if left>0 and left<1.35 then bodyFade(model,left,s) end
             if start>0 then
-                local f=math.Clamp(now-start,0,1)
+                local f=math.Clamp(at-start,0,1)
                 local p=surface(model,s)
                 local head=joint(model,14,p)
                 local eye=head+(EyePos()-head):GetNormalized()*(18*s)

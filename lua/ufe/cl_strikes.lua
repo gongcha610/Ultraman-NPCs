@@ -28,11 +28,11 @@ return function(v,seconds,origin,dest,col,key)
     local t=seconds*v.rate
     local f=t*60
     local age=(seconds-v.fire)*v.rate
-    local lead=age
+    local lead,contact=age,1
     if v.contacts then
-        for _,offset in ipairs(v.contacts) do
+        for i,offset in ipairs(v.contacts) do
             local dt=age-offset*v.rate
-            if math.abs(dt)<math.abs(lead) then lead=dt end
+            if math.abs(dt)<math.abs(lead) then lead,contact=dt,i end
         end
     end
     local flash=math.Clamp(1-math.abs(lead)*3.7,0,1)
@@ -63,6 +63,13 @@ return function(v,seconds,origin,dest,col,key)
             face.r=25
             showModel(v.model,hand+axis*6*s,face,1.25*s,fade)
             tip=hand+axis*102*s
+        elseif v.def.g=="dx" then
+            -- The move already provides the animated tip. Only Agul's sword
+            -- and the pincer have their own grip, the trident uses the wrist.
+            if e.UFEId=="dx_agul_v2" then hand=joint(e,148,hand)
+            elseif e.UFEId=="dx_akbuki" then hand=joint(e,113,hand) end
+            fade=math.Clamp((lead+.97)*6,0,1)*math.Clamp((.85-lead)*6,0,1)
+            if fade<=0 or tip:DistToSqr(hand)>(165*s)^2 then return end
         else
             tip=joint(e,"extra_052",hand+dir*95*s,Vector(0,-122,0))
         end
@@ -74,13 +81,18 @@ return function(v,seconds,origin,dest,col,key)
         tip=joint(e,bone,hand,Vector(0,-36,0))
         mark(1,tip,17,.66+flash*.32)
     elseif fx=="kick" or fx=="spin" then
-        if fx=="kick" and (f<78 or f>191) or fx=="spin" and flash==0 then return end
-        tip=joint(e,5,origin)
-        if fx=="spin" then
+        local heat=flash
+        if fx=="kick" then
+            -- The muzzle already follows this fighter's boot, toe or effect attachment.
+            local wind=math.min(90,v.fire*v.rate*60*.65)
+            local frame=age*60
+            heat=math.Clamp((frame+wind)/math.max(1,wind*.49),0,1)*math.Clamp((23-frame)/20,0,1)
+        else
+            tip=joint(e,5,origin)
             local other=joint(e,8,tip)
             if (other-tip):Dot(dir)>0 then tip=other end
         end
-        local heat=fx=="kick" and math.Clamp((f-78)/44,0,1)*math.Clamp((191-f)/20,0,1) or flash
+        if heat<=0 then return end
         mark(1,tip,52,heat)
         sprite("blaze_"..math.floor(t*28)%12,tip,79*s,85*s,Color(255,227,128,212*heat))
         beam("beam_field",tip,joint(e,4,core),29*s,Color(255,115,35,180*heat))
@@ -139,6 +151,9 @@ return function(v,seconds,origin,dest,col,key)
             sprite("spark_any",tip,66*s,66*s,col)
         end
         mark(1,tip,fx=="coil" and 25 or 21,.48+flash*.52)
+    elseif fx=="feed" then
+        -- The animated tentacles are part of the boss's model.
+        return
     elseif fx=="lift" then
         if f<238 or f>479 then return end
         local up=Vector(0,0,1)
@@ -185,6 +200,14 @@ return function(v,seconds,origin,dest,col,key)
         if age< -1 or age>.28 then return end
         tip=joint(e,14,origin)+dir*24*s
         for i=-1,1,2 do mark(i,tip+right*i*17*s,29,.7) end
+    elseif fx=="rush" and v.def.g=="dx" then
+        if flash==0 then return end
+        -- Follow the emitting joint even when it is a horn, tail or claw.
+        if e.UFEId=="dx_rrk" then mark(2,joint(e,18,origin),25,flash)
+        elseif e.UFEId=="dx_ncd" then mark(2,joint(e,133,origin),25,flash) end
+        local limbs=v.def.strikeBones and v.def.strikeBones[v.num]
+        if limbs then tip=joint(e,limbs[contact],origin) end
+        mark(limbs and limbs[contact] or 1,tip,32,flash)
     else
         if flash==0 then return end
         local left=joint(e,18,origin)

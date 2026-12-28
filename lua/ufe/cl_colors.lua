@@ -47,13 +47,13 @@ local function acquire(w,h,cutout,lit)
 end
 
 local white={255,255,255,0}
-local function compose(src,slot,a,b)
+local function compose(src,slot,a,b,layer)
     local w,h,cutout=slot[4],slot[5],slot[6]
     local gray=input("ufe/tint/"..slot[3])
     local original=input(src)
     local first=a and a[4] or 0
     local last=b and b[4] or 0
-    local layer=acquire(w,h,cutout,cutout and (first>0 or last>0))
+    layer=layer or acquire(w,h,cutout,cutout and (first>0 or last>0))
     local function paint(m,col,alpha,s,d,sa,da)
         surface.SetMaterial(m)
         surface.SetDrawColor(col[1],col[2],col[3],alpha)
@@ -102,19 +102,49 @@ local function compose(src,slot,a,b)
     return layer
 end
 
+-- Share one animation clock between the preview swatch and the model.
+-- The local single-player menu can pause simulation time.
+local last,at=CurTime(),RealTime()
+local function clock()
+    if FrameTime()>0 then last,at=CurTime(),RealTime() end
+    return last+RealTime()-at
+end
+function colors.sample(k,look,kind)
+    local v=look[kind]
+    if not (look.cycle and look.cycle[kind]) then return v end
+    local t=clock()*.62
+    local i=math.floor(t)
+    local seed="ufe_dye_"..k..kind
+    local start=util.SharedRandom(seed,0,360,i)
+    local delta=math.AngleDifference(util.SharedRandom(seed,0,360,i+1),start)
+    local hue=(start+delta*(.5-.5*math.cos(math.pi*(t-i))))%360
+    local c=HSVToColor(hue,.83,1)
+    local strength=v and v[4] or ((kind=="lamp" or kind=="eye") and 95 or 0)
+    return {c.r,c.g,c.b,strength}
+end
+
 hook.Add("PreRender","UFE_PersonalDyes",function()
+    local now=RealTime()
     for key,item in pairs(active) do
         if item.seen<FrameNumber()-2 then
             for _,layer in pairs(item.baked or {}) do table.insert(layer.pool,layer) end
             active[key]=nil
-        elseif not item.baked then
-            local k,look=item.k,sheet.unpack(item.packed)
-            item.baked={}
+        elseif not item.baked or item.look.cycle and now>=item.due then
+            local k,look=item.k,item.look
+            local first=not item.baked
+            item.baked=item.baked or {}
+            item.due=now+.055
             for i,slot in pairs(palette[k]) do
                 local kind=slot[2]
-                local a,b=look[kind]
-                if kind=="split" then a,b=look.body,look.mark end
-                if a or b then item.baked[i]=compose("ufe/"..k.."/"..k.."_"..slot[1],slot,a,b) end
+                local split=kind=="split"
+                local cycle=look.cycle
+                if first or cycle[kind] or split and (cycle.body or cycle.mark) then
+                    local a=colors.sample(k,look,split and "body" or kind)
+                    local b=split and colors.sample(k,look,"mark")
+                    if a or b then
+                        item.baked[i]=compose("ufe/"..k.."/"..k.."_"..slot[1],slot,a,b,item.baked[i])
+                    end
+                end
             end
         end
     end
@@ -123,13 +153,13 @@ end)
 function colors.prepare(k,packed)
     if not packed or packed=="" or not palette[k] then return end
     local key=k..packed
-    local t=active[key] or {k=k,packed=packed}
+    local t=active[key] or {k=k,look=sheet.unpack(packed)}
     active[key]=t
     t.seen=FrameNumber()
-    return t.baked
+    return t.baked,t.look.aura,t.look.cycle
 end
 function colors.bind(e,k,packed,dead)
-    local layers=colors.prepare(k,packed)
+    local layers,aura=colors.prepare(k,packed)
     if not layers then return end
     local used={}
     for i,layer in pairs(layers) do
@@ -140,7 +170,7 @@ function colors.bind(e,k,packed,dead)
             used[#used+1]=i-1
         end
     end
-    return used
+    return used,not dead and aura or 0
 end
 function colors.clear(used)
     if used then for _,i in ipairs(used) do render.MaterialOverrideByIndex(i,nil) end end

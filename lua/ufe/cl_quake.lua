@@ -11,7 +11,8 @@ net.Receive("ufe_tremor",function()
     local radius,power,frequency=net.ReadFloat(),net.ReadFloat(),net.ReadFloat()
     local ply=LocalPlayer()
     if not IsValid(ply) then return end
-    local delta=at-ply:EyePos()
+    local actor=ply:GetNWEntity("ufe_drive")
+    local delta=at-(IsValid(actor) and actor:WorldSpaceCenter() or ply:EyePos())
     local strength=math.min(2.7,power*(1-delta:Length()/radius))
     if strength<.035 then return end
     local now=CurTime()
@@ -29,7 +30,7 @@ net.Receive("ufe_tremor",function()
 end)
 
 -- Modify only this view. Do not change the player's aim or claim the camera.
-hook.Add("CalcView","UFE_GiantTremor",function(ply,pos,ang)
+local function tremor(ply,pos,ang)
     if not pulses[1] and not pulses[2] then return end
     local now=CurTime()
     local pitch,roll=0,0
@@ -47,4 +48,8 @@ hook.Add("CalcView","UFE_GiantTremor",function(ply,pos,ang)
     end
     ang.p=ang.p+math.Clamp(pitch,-2.7,2.7)
     ang.r=ang.r+math.Clamp(roll,-1.2,1.2)
+end
+hook.Add("CalcView","UFE_GiantTremor",function(ply,pos,ang)
+    if not IsValid(ply:GetNWEntity("ufe_drive")) then tremor(ply,pos,ang) end
 end)
+hook.Add("UFEDriveView","UFE_GiantTremor",tremor)

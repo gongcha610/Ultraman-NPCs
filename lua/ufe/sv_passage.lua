@@ -143,10 +143,23 @@ local function smallTarget(e,foe)
         or not foe.UFEDef.hero and (foe:UFEAlien() or otherAliens[foe.UFEId])
 end
 
+-- Two small opponents must not keep each other small after leaving the doorway.
+local function pursuingSmall(e,foe,c)
+    return not c.manual and smallTarget(e,foe)
+        and (not foe.IsUFE or lowPassage(e,e:GetPos(),foe:GetPos(),c.size))
+end
+
 local function canGrow(e,p,c,foe)
     if not room(e,p,c.size) then return false end
     if not foe then return true end
-    if not c.manual and smallTarget(e,foe) then return false end
+    if pursuingSmall(e,foe,c) then return false end
+    -- Leave room for the chaser to keep moving during the wind-up and growth.
+    if foe.IsUFE and foe.UFETarget==e and foe.UFEDef.h<=112 and not foe.UFECompact then
+        local nextPos=foe:GetPos()+foe:GetVelocity()*(e.UFEResize and .49 or .92)-p
+        local r,h=e:UFEHullAt(c.size)
+        local gap=r+foe.UFEDef.r+1
+        if math.abs(nextPos.x)<gap and math.abs(nextPos.y)<gap and nextPos.z<h and nextPos.z> -foe.UFEDef.h then return false end
+    end
     return ultra(e) or not lowPassage(e,p,foe:GetPos(),c.size)
 end
 
@@ -295,9 +308,10 @@ function ENT:UFESevenRise(now)
     if not id or self.UFENative then return end
     if self.UFEGeneration==1 and not self.UFECompact then self:UFESevenStart() end
     local c=self.UFECompact
-    local rate=(self.UFEData.clips[id][1]-1)/(self.UFEDef.fps*1.62)
+    local seconds=(self.UFEData.clips[id][1]-1)/self.UFEDef.fps
+    local rate=math.min(1.08,seconds/1.62)
     if not self:UFEPlay(id,"intro",rate) then return end
-    self.UFEIntro={limit=1.7}
+    self.UFEIntro={limit=seconds/rate+.15}
     if c and room(self,self:GetPos(),c.size) then
         self.UFESize,self.UFECompact=c.size,nil
         self.loco:SetVelocity(vector_origin)
@@ -310,20 +324,27 @@ function ENT:UFESevenRise(now)
     return true
 end
 
-local function exitPoint(e,p,c)
-    if room(e,c.entry,c.size) and safePath(e,p,c.entry) then
+local function exitPoint(e,p,c,foe)
+    local away=foe and foe.IsUFE and foe.UFETarget==e and (p-foe:GetPos())
+    if (not away or away:Dot(c.entry-p)>0) and room(e,c.entry,c.size) and safePath(e,p,c.entry) then
+        -- A pursuer beyond the first few steps can still block the way back.
+        if not hull(e,p,c.entry,e.UFESize,e).Hit then return c.entry end
         local dir=(c.entry-p):GetNormalized()
-        local ahead=p+dir*math.min(60,(c.entry-p):Length())
-        if not hull(e,p,ahead,e.UFESize,e).Hit then return c.entry end
         local side=Vector(-dir.y,dir.x,0)
         for _,step in ipairs({1,-1}) do
             local q=p+side*(step*45)
             if safePath(e,p,q,true) and safePath(e,q,c.entry,true) then return q end
         end
     end
-    for _,radius in ipairs({110,225,430,740}) do
+    -- The original body can be wider than the entire local search.
+    local reach=e:UFEHullAt(c.size)
+    local rings={110,225,430,740}
+    if reach+110>740 then rings[5]=reach+110 end
+    if reach*2+110>740 then rings[#rings+1]=reach*2+110 end
+    local yaw=away and away:Angle().y or 0
+    for _,radius in ipairs(rings) do
         for angle=0,315,45 do
-            local q=p+Angle(0,angle,0):Forward()*radius
+            local q=p+Angle(0,yaw+angle,0):Forward()*radius
             if room(e,q,c.size) and safePath(e,p,q,true) then return q end
         end
     end
@@ -407,17 +428,21 @@ function ENT:UFEPassage(now,foe)
         end
         return
     end
-    local pursuing=foe and not c.manual and smallTarget(self,foe)
-    if pursuing then c.exit,c.path=nil,nil end
+    local pursuing=foe and pursuingSmall(self,foe,c)
+    -- A pilot can recover on clear ground, but controls every step out of cover.
+    if pursuing or self.UFEDriver then c.exit,c.path=nil,nil end
     if pursuing or not self.loco:IsOnGround() or not self:UFERestoreAllowed() then return end
     local p=self:GetPos()
     if now>=(c.check or 0) then
         if canGrow(self,p,c,foe) then
             return self:UFESevenRise(now) or begin(self,true)
         end
-        if foe and not ultra(self) then c.check=now+.25 return end
+        if self.UFEDriver or foe and not ultra(self) and (self:UFEBlockedSize(c.size) or lowPassage(self,p,foe:GetPos(),c.size)) then
+            c.check=now+.25
+            return
+        end
         if self.loco:IsStuck() then self.loco:ClearStuck() c.path=nil end
-        if not c.path or not c.path:IsValid() then c.exit,c.path=exitPoint(self,p,c) end
+        if not c.path or not c.path:IsValid() then c.exit,c.path=exitPoint(self,p,c,foe) end
         c.check=now+(c.exit and .25 or .9)
     end
     if not c.exit then return end

@@ -66,14 +66,15 @@ function drop.edge(e,p,dir,length)
 end
 
 local function clearArc(a,from)
-    local test=a.trace
     from=from or 0
-    test.start=point(a,from)+up*1.5
+    local start=point(a,from)+up*1.5
     for i=1,12 do
-        test.endpos=point(a,from+(1-from)*i/12)
+        local t=from+(1-from)*i/12
+        local test=t<.2 and a.lift or a.trace
+        test.start,test.endpos=start,point(a,t)
         local tr=util.TraceHull(test)
         if tr.Hit or tr.StartSolid then return end
-        test.start=test.endpos
+        start=test.endpos
     end
     return a
 end
@@ -94,6 +95,81 @@ local function landing(e,test,base,dir,side,rise)
         if not tr.HitWorld or not tr.Hit or tr.HitSky or tr.HitNormal.z<.66 then return end
     end
     return tip
+end
+
+-- These traversal banks put a standing back handspring after the dash.
+-- Zetton and FE0 Baltan use the same slot for a non-rotating evade.
+function drop.backflip(e)
+    local g=e.UFEDef.g
+    if g~="fe3" and g~="fe0" and g~="fer" then return end
+    if e.UFEId=="fe3_zet" or e.UFEId=="fe0_zet" or e.UFEId=="fe0_bal" then return end
+    local id=e.UFEData.motion.walk+(g=="fer" and 8 or 6)
+    local clip=e.UFEData.clips[id]
+    if clip and (clip[1]==(g=="fer" and 34 or 68) or e.UFEId=="fe3_eity" or e.UFEId=="fe0_mebi") then return id end
+end
+
+-- A player jump uses the same measured hull and landing checks as an AI vault.
+function drop.manual(e,now,dir)
+    local s,r,h=e.UFESize,e.UFEDef.r,e.UFEDef.h
+    if now<(e.UFENextDrop or 0) or e.UFECompact or not e.loco:IsOnGround()
+        or e.UFEData.motion.walk==e.UFEData.motion.idle then return end
+    local p=e:GetPos()
+    local forward=dir:IsZero() and e:GetForward() or dir
+    local side=Vector(-forward.y,forward.x,0)
+    local test={mins=Vector(-r,-r,0),maxs=Vector(r,r,h),mask=MASK_NPCSOLID,filter=e}
+    for _,reach in ipairs({220,110,0}) do
+        local goal=landing(e,test,p+dir*reach*s,forward,side,48*s)
+        if goal then
+            local a={base=p,delta=goal-p,duration=.74,arc=428*s,trace=test,across=true,manual=true}
+            if dir:Dot(e:GetForward())<-.65 then a.flip=drop.backflip(e) end
+            if clearArc(a) then drop.start(e,a,now) return true end
+        end
+        if dir:IsZero() then return end
+    end
+end
+
+-- If both walking flanks are closed by a pile, try a short vault first.
+-- Only the bodies already touching the feet may be left on the way up.
+function drop.escape(e,now,dir,foe,blocked)
+    if now<(e.UFENextDrop or 0) or now<(e.UFEPileCheck or 0) or not e.loco:IsOnGround()
+        or e.UFEAirborne or (e.UFEWaterDepth or 0)>e.UFEDef.h*.12 then return end
+    e.UFEPileCheck=now+.52
+    local p,s,r,h=e:GetPos(),e.UFESize,e.UFEDef.r,e.UFEDef.h
+    local width=r+176*s
+    local bodies=0
+    for _,v in ipairs(ents.FindInBox(p-Vector(width,width,54*s),p+Vector(width,width,96*s))) do
+        if v:GetClass()=="prop_ragdoll" then bodies=bodies+1 end
+        if bodies==2 then break end
+    end
+    -- A single body can seal a narrow lane if both walking flanks failed.
+    if bodies<(blocked and 1 or 2) then return end
+    local lo,hi=Vector(-r,-r,0),Vector(r,r,h)
+    local test={mins=lo,maxs=hi,mask=MASK_NPCSOLID,filter=e,start=p+up*1.5,endpos=p+up*2}
+    local first=util.TraceHull(test)
+    local lift
+    if first.StartSolid and IsValid(first.Entity) and first.Entity:GetClass()=="prop_ragdoll" then
+        local ignore={e}
+        for _,v in ipairs(ents.FindInBox(p-Vector(r,r,8*s),p+Vector(r,r,65*s))) do
+            if v:GetClass()=="prop_ragdoll" then ignore[#ignore+1]=v end
+        end
+        lift={mins=lo,maxs=hi,mask=MASK_NPCSOLID,filter=ignore}
+    end
+    local side=Vector(-dir.y,dir.x,0)
+    for _,angle in ipairs({0,42,-42,82,-82,137,-137,180}) do
+        local rad=math.rad(angle)
+        local heading=dir*math.cos(rad)+side*math.sin(rad)
+        local right=Vector(-heading.y,heading.x,0)
+        for _,reach in ipairs({286,400,510}) do
+            local tip=landing(e,test,p+heading*reach*s,heading,right,74*s)
+            if tip then
+                local a={base=p,delta=tip-p,duration=.61+reach/860,trace=test,lift=lift,foe=foe,across=true,vault=true}
+                for _,height in ipairs({98,172}) do
+                    a.arc=4*height*s
+                    if clearArc(a) then return a end
+                end
+            end
+        end
+    end
 end
 
 -- Cross a gap or vault a low obstacle. The recipient's hull may occupy
@@ -239,7 +315,9 @@ function drop.around(e,foe,dir,dist,gap,wall)
     local p,s,r=e:GetPos(),e.UFESize,e.UFEDef.r
     local right=Vector(-dir.y,dir.x,0)
     local side=right
-    if wall.Hit and not wall.StartSolid and math.abs(wall.HitNormal.z)<.4 then
+    -- Following the side of a moving fighter's box can send both opponents backwards.
+    local crowd=IsValid(wall.Entity) and wall.Entity.IsUFE
+    if not crowd and wall.Hit and not wall.StartSolid and math.abs(wall.HitNormal.z)<.4 then
         side=Vector(-wall.HitNormal.y,wall.HitNormal.x,0):GetNormalized()
         if side:Dot(right)<0 then side=side*-1 end
     end
@@ -251,6 +329,8 @@ function drop.around(e,foe,dir,dist,gap,wall)
         maxs=Vector(width,width,e.UFEDef.h-2*s),mask=MASK_NPCSOLID,filter=e}
     local best,score,way,blind
     local preferred=e.UFEDetour or (e:EntIndex()<foe:EntIndex() and 1 or -1)
+    local lane=crowd and foe.UFELanes and foe.UFELanes[e]
+    if lane and math.abs(lane:Dot(right))>.1 then preferred=lane:Dot(right)>0 and 1 or -1 end
     local function try(v,sign)
         local length=math.max(3*r,math.min(dist,224*s))
         scan.start=p
@@ -280,7 +360,9 @@ function drop.around(e,foe,dir,dist,gap,wall)
                 -- Scoring by distance to the foe here makes every step back
                 -- toward the middle of a long wall look better.
                 cost=dist+540*s-d*(math.abs(v:Dot(side))-.6)
-                if e.UFEDetour then
+                if crowd then
+                    cost=cost-.7*d*v:Dot(dir)
+                elseif e.UFEDetour then
                     if sign==preferred then cost=cost-38*s end
                 else
                     cost=cost-.3*d*v:Dot(dir)
@@ -319,7 +401,7 @@ function drop.start(e,a,now)
     e.UFEBypass,e.UFEPath,e.UFEPatrol,e.UFEDropPlan=nil,nil,nil,nil
     e.loco:ClearStuck()
     e.loco:SetVelocity(vector_origin)
-    e:SetAngles(Angle(0,a.delta:Angle().y,0))
+    if not a.manual then e:SetAngles(Angle(0,a.delta:Angle().y,0)) end
     pose(e,a.staged and m.walk-3 or a.jump,a.staged and .21 or a.duration+.44)
 end
 
@@ -358,11 +440,13 @@ function drop.step(e,now)
     local a=e.UFEDrop
     local foe=a.foe
     if a.landed then
-        if now>=a.landed+.32 then e.UFENextMove=0 e:UFEIdle() end
+        local d=a.manual and e.UFEDriver
+        local link=d and d.key and d.expires>=now
+        if now>=a.landed+(link and .07 or .32) then e.UFENextMove=0 e:UFEIdle() end
         return
     end
     if now<a.launch then
-        if not IsValid(foe) or foe.UFEDead or foe.UFEAway then e:UFEIdle() end
+        if foe and (not IsValid(foe) or foe.UFEDead or foe.UFEAway) then e:UFEIdle() end
         return
     end
     if not a.started then
@@ -372,19 +456,22 @@ function drop.step(e,now)
             return
         end
         a.started=true
-        e:UFEGround(4,a.base,.82)
+        e:UFEGround(18,a.base,.82)
         e.loco:SetGravity(0)
         -- Otherwise the NextBot snaps back to the curb each tick until
         -- the jump clears the giant's entire step height.
         e.loco:SetStepHeight(1)
-        if a.staged then pose(e,e.UFEData.motion.walk-2,a.duration) end
+        if a.flip then
+            pose(e,a.flip,a.duration)
+            e:SetUFEHoldRoot(true)
+        elseif a.staged then pose(e,e.UFEData.motion.walk-2,a.duration) end
     end
     local t=math.min(1,(now-a.launch)/a.duration)
     if a.across and not a.shift and t>=(a.check or .28) and t<.65 then
         a.check=t+.24
         adjust(e,a,t)
     end
-    local tr=a.trace
+    local tr=t<.2 and a.lift or a.trace
     tr.start=e:GetPos()+up*.5
     tr.endpos=point(a,t)
     local hit=util.TraceHull(tr)
@@ -394,12 +481,23 @@ function drop.step(e,now)
     end
     e.loco:SetVelocity(vector_origin)
     e:SetPos(hit.HitPos)
+    if a.manual and e.UFEDriver and not a.strike and not hit.Hit then
+        local d=e.UFEDriver
+        if d.key and now<=d.expires then
+            if t>=.78 then
+                d.expires=math.max(d.expires,a.launch+a.duration+.16)
+            elseif not a.flip and t>=.08 and (d.key==IN_ATTACK or d.key==IN_USE) then
+                e:UFEJumpStrike(a,d)
+            end
+        end
+    end
     if t>=1 or hit.Hit then
         restore(e,a)
         a.landed=now
         e.UFENextSearch=0
-        if a.staged then pose(e,e.UFEData.motion.walk-1,.32) end
-        e:UFEGround(5,hit.HitPos,1.12)
+        if a.strike then drop.stop(e)
+        elseif a.staged then pose(e,e.UFEData.motion.walk-1,.32) end
+        e:UFEGround(19,hit.HitPos,1.12)
         e:UFEQuake(hit.HitPos,1.36,true)
     end
 end

@@ -23,6 +23,15 @@ function duel.time(v,now,t)
     local c=v.clash
     local other=v==c.a and c.b or c.a
     if not IsValid(other.ent) or other.ent:GetUFEActionSerial()%65536~=other.serial then return v.duration+1 end
+    -- Both beams share one clock, even if their hold flags arrive a frame apart.
+    if v.still or other.still then
+        c.still=c.still or now
+        now=c.still
+    elseif c.still then
+        local elapsed=now-c.still
+        c.fire,c.still=c.fire+elapsed,nil
+        if c.start then c.start=c.start+elapsed end
+    end
     if not c.start then
         if now<c.fire or not ready(c.a) or not ready(c.b) then return math.min(t,v.fire-.0001) end
         c.start=now

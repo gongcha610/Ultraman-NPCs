@@ -12,6 +12,7 @@ local function drawRock(v,at,t,s,fade)
     local k=v.fx
     local a=Angle(t*209,t*136,t*59)
     if k=="boulder" then at=at-a:Up()*62*s+a:Forward()*15*s end
+    if k=="rock" and v.def.g=="ps04" then at=at-a:Up()*32.4*s end
     showModel(v.model,at,a,rocks[k]*s,fade)
 end
 
@@ -68,7 +69,7 @@ function fx.wheel(p,dir,w,spin,col,paint)
         paint(forward*co+up*si,up*co-forward*si)
     else
         render.SetMaterial(mat(paint))
-        render.DrawQuadEasy(p,normal,w,w,color_white,spin)
+        render.DrawQuadEasy(p,normal,w,w,paint=="beam_saw" and col or color_white,spin)
     end
     local edge=(1-math.abs((EyePos()-p):GetNormalized():Dot(normal))*4)*(col.a or 255)/255
     if edge>0 then
@@ -79,6 +80,7 @@ function fx.wheel(p,dir,w,spin,col,paint)
 end
 
 local slash={
+    ps04={frame=53,grow=27,width=88,texture="beam_saw",tint=Color(71,178,255)},
     fe3={frame=20,width=68,texture="wheel_fe3",tint=Color(107,202,252)},
     fe0={frame=35,width=72,texture="wheel_fe0",tint=Color(255,237,125)},
     fer={frame=171,width=69,texture="wheel_fer",tint=Color(149,220,255)},
@@ -86,6 +88,7 @@ local slash={
 }
 function fx.ultraSlash(v)
     if v.fx~="saw" then return end
+    if v.def.g=="ps04" then return slash.ps04 end
     if v.def.n=="cman" then return slash.cman end
     if v.def.n=="man" then return slash[v.def.g] end
 end
@@ -163,7 +166,7 @@ function fx.special(v,origin,dest,seconds,col,key)
         local frame=seconds*v.rate*60
         local disc=fx.ultraSlash(v)
         if disc then
-            local grow=math.Clamp((frame-disc.frame)/10,0,1)
+            local grow=math.Clamp((frame-disc.frame)/(disc.grow or 10),0,1)
             if grow>0 then
                 local w=disc.width*s*grow
                 fx.wheel(origin,dest-origin,w,frame*11.5,disc.tint,disc.texture)
@@ -215,7 +218,10 @@ function fx.special(v,origin,dest,seconds,col,key)
             local large=k=="boulder"
             local grow=large and math.Clamp((f-212)/57,0,1) or math.Clamp((f-14)/19,0,1)
             local p=origin+up*((large and 45 or 6)*s)
-            p.z=math.max(e:GetPos().z+65*s*grow,p.z)
+            if k=="rock" and v.def.g=="ps04" then
+                grow=math.Clamp((f-28)/10,0,1)
+                p.z=math.max(e:GetPos().z+33*s,p.z)
+            else p.z=math.max(e:GetPos().z+65*s*grow,p.z) end
             if age<0 then
                 if grow>0 then drawRock(v,p,0,s*grow,1) end
                 return true

@@ -17,7 +17,7 @@ local tint={
     ice={103,218,255}, mist={157,201,255}, water={63,176,255},
     flame={255,95,12}, lava={255,70,8}, ghost={141,70,255},
     redice={250,38,48}, flash={255,208,78}, volts={140,191,255},
-    cannon={117,172,255}, zolbig={255,108,16}, zolsmall={255,158,33}, barrage={158,95,255}, duo={247,157,68},
+    cannon={117,172,255}, zolbig={255,108,16}, zolsmall={255,158,33}, barrage={158,95,255}, gatling={255,175,63}, duo={247,157,68},
     inferno={255,64,14}, rain={252,71,150}, storm={106,179,255}, miasma={124,64,231},
     delacium={251,92,33}, runboldt={77,173,255}, garnate={248,99,38},
     saw={71,178,255}, vertical={124,200,255}, guillotine={242,178,62},
@@ -160,28 +160,61 @@ end
 local function plume(v,a,b,phase,s,col,fade)
     local fire=v.fx=="flame" or v.fx=="ghost"
     local reach=math.Clamp(a:Distance(b)/(380*s),.12,1)
-    for i=0,13 do
-        local t=(phase*1.7+i/14)%1
+    local breath=v.fx=="flame" or v.fx=="ice"
+    local side=v.ent:GetRight()
+    local count=14
+    if breath then
+        -- Overlap the rolling clouds even on a long shot. The narrow core
+        -- stays on the traced axis and stops at the advancing front.
+        count=math.Clamp(math.ceil(a:Distance(b)/(21*s)),9,32)
+        beam("beam_field",a,b,(fire and 30 or 23)*s,Color(col.r,col.g,col.b,170*fade))
+    end
+    for i=0,count-1 do
+        local t=(phase*1.7+i/count)%1
         local p=LerpVector(t,a,b)
-        local w=(20+t*(fire and 112 or 84)*reach)*s
+        local w=((breath and 38 or 20)+t*(fire and 112 or 84)*reach)*s
         local angle=i*2.4+phase*3
-        p=p+(v.ent:GetRight()*math.cos(angle)+Vector(0,0,math.sin(angle)))*w*.115
+        p=p+(side*math.cos(angle)+Vector(0,0,math.sin(angle)))*w*.115
         local alpha=fade*(1-t*t)
         if v.fx=="flame" then
             p.z=p.z+w*t*.27
-            sprite("glow",p,w*1.75,w*1.75,Color(255,78,8,92*alpha))
+            sprite("beam_mist_"..i%4,p,w*1.44,w*1.52,Color(255,89,8,224*alpha))
         elseif v.fx=="ice" then
             p.z=p.z-w*t*.21
-            local edge=p+v.ent:GetRight()*math.sin(angle*2)*w*.34
-            sprite("stars",edge,w*.14,w*.25,Color(205,245,255,218*alpha))
+            sprite("beam_mist_"..i%4,p,w*1.68,w*1.55,Color(151,216,255,235*alpha))
+            local edge=p+(side*math.sin(angle*2)+Vector(0,0,math.cos(angle)))*w*.34
+            beam("ray",edge,edge+(b-a)*.036,2*s,Color(205,245,255,218*alpha))
         end
-        if fire then
+        if v.fx=="ghost" then
             local idx=math.floor(t*11)
             sprite("blaze_"..idx,p,w*1.35,w*1.35,Color(255,235,197,232*alpha))
-        else
+        elseif not fire and (not breath or i%2==0) then
             sprite("splash_"..i%4,p,w,w,Color(171,222,255,166*alpha))
         end
-        sprite("glow",p,w*1.26,w*1.26,Color(col.r,col.g,col.b,129*alpha))
+        if not breath then sprite("glow",p,w*1.26,w*1.26,Color(col.r,col.g,col.b,129*alpha)) end
+    end
+    if v.fx=="flame" then
+        -- Draw the hot centre after the smoke, or the next puff masks it.
+        render.SetMaterial(getmat("beam_field"))
+        render.StartBeam(15)
+        for i=0,14 do
+            local t=i/14
+            local p=LerpVector(t,a,b)
+            local w=(23+82*t*reach)*s
+            p.z=p.z+w*math.sin(math.pi*t)*(.15+.12*math.sin(22*t-phase*16))
+            render.AddBeam(p,w,t*3-phase*4,Color(255,213,78,225*fade))
+        end
+        render.EndBeam()
+        for i=0,count-1 do
+            local t=(phase*1.7+i/count)%1
+            local p=LerpVector(t,a,b)
+            local w=(32+85*t*reach)*s
+            local lift=.18+.2*math.sin(i*2.4+phase*5)
+            p.z=p.z+w*t*lift
+            local alpha=fade*(1-t*t*.8)
+            sprite("blaze_"..math.floor(t*9),p,w*1.45,w*(1.45+lift),Color(255,253,219,250*alpha))
+            sprite("glow",p,w,w,Color(255,181,42,168*alpha))
+        end
     end
 end
 
@@ -238,8 +271,23 @@ local function shaft(v,a,b,phase,width,col,fade,s)
     end
 end
 
-function effects.nozzle(v,side,base)
+function effects.paired(emitter)
+    return emitter=="claws" or emitter=="palms" or emitter=="eyes" or emitter=="tail"
+end
+
+function effects.nozzle(v,side,base,nose)
     local e=v.ent
+    local pair=v.def.castPoints and v.def.castPoints[v.num]
+    if pair then
+        local tip=pair[side<0 and 1 or 2] or pair[1]
+        return joint(e,tip[1],base,Vector(tip[2],tip[3],tip[4]))
+    end
+    if v.def.g=="fe3" and v.def.n=="vaki" then
+        if nose or v.emitter=="nostrils" then
+            return joint(e,30,base,side<0 and Vector(0,-5.3,52.9) or Vector(0,1.1,50.36))
+        end
+        return joint(e,side<0 and 18 or 22,base,Vector(-2.34,-59.82,side<0 and .19 or -.19))
+    end
     -- The cannon tips are separate from the wrists on both Rebirth rigs.
     if v.fx=="cannon" then
         if v.def.n=="cwaro" then
@@ -337,14 +385,25 @@ function effects.draw(v,origin,tip,seconds,fade,col,key)
     local white=Color(244,251,255,232*fade)
     local size=(44+math.max(0,1-phase*6)*26)*s*fade
     if narrow[fx] then size=size*.72 end
-    if v.emitter=="claws" or v.emitter=="palms" or v.emitter=="eyes" then
-        v.axes=v.axes or {}
+    -- Shield contact can precede the normal ray lock. Follow its live point
+    -- without overwriting the directions of an unblocked shot.
+    local direction=not v.shieldT and v.axis or (tip-origin):GetNormalized()
+    if direction:IsZero() then direction=e:GetForward() end
+    if effects.paired(v.emitter) then
+        local goal=v.shieldT and v.contact or v.goal or v.contact or tip
+        local progress=v.shieldT and (goal==origin and 1 or math.Clamp(origin:Distance(tip)/origin:Distance(goal),0,1))
         for side=-1,1,2 do
             local p=effects.nozzle(v,side,origin)
-            p=rayClock.launchPoint(v,p,v.goal)
-            local axis=v.axes[side] or (v.goal-p):GetNormalized()
-            v.axes[side]=axis
-            local last=v.clash and tip or p+axis*math.max(0,(tip-origin):Dot(v.axis))
+            p=rayClock.launchPoint(v,p,goal)
+            local last=tip
+            if progress then
+                last=LerpVector(progress,p,goal)
+            elseif not v.clash then
+                v.axes=v.axes or {}
+                local axis=v.axes[side] or (goal-p):GetNormalized()
+                v.axes[side]=axis
+                last=p+axis*math.max(0,(tip-origin):Dot(direction))
+            end
             local tr=util.TraceLine({start=p,endpos=last,filter={e,v.target},mask=MASK_SOLID})
             if tr.Hit then last=tr.HitPos end
             shaft(v,p,last,phase,width*(v.emitter=="eyes" and .36 or .57),col,fade,s)
@@ -363,12 +422,11 @@ function effects.draw(v,origin,tip,seconds,fade,col,key)
         local k=age/.26
         local w=(24+122*k)*s
         render.SetMaterial(getmat("wave_"..v.pal))
-        render.DrawQuadEasy(tip,-v.axis,w,w,Color(209,232,255,190*(1-k)*fade),phase*80)
+        render.DrawQuadEasy(tip,-direction,w,w,Color(209,232,255,190*(1-k)*fade),phase*80)
     end
     light(tip,col,184*fade*s,key+4096)
 end
--- A source effect can contain several optical flashes for one hit. Freeze
--- each launch position separately so sweeping arms never curve a pulse.
+-- Freeze each launch separately so sweeping arms never curve a pulse.
 function effects.flashOrigin(v,bone,origin)
     if bone==0 then return origin end
     if v.fx=="cannon" then return effects.nozzle(v,bone==18 and -1 or 1,origin) end

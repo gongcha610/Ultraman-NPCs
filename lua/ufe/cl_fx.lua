@@ -6,6 +6,7 @@ local helpers=include("ufe/helpers.lua")
 local support=include("ufe/support.lua")
 local models=include("ufe/fxmodels.lua")
 models.fe0_nackle=true
+helpers.fe3_kj[403]={403,false,true,{{"fe3_kj_bunri",408}}}
 helpers.fe0_bk={
     [152]={152,false,false,{{"fe0_nackle",152,127/828}}},
     [153]={153,false,false,{{"fe0_nackle",153}}}
@@ -49,6 +50,7 @@ local function light(origin,color,size,key,strength)
     l.Decay=math.max(size*6,50)
     l.Size=size
     l.DieTime=CurTime()+.09
+    return l
 end
 local function baseName(def)
     return string.match(def.n,"^[^_]+")
@@ -75,6 +77,29 @@ local function showModel(m,pos,ang,scale,alpha,material)
     m:DrawModel()
     render.SetBlend(1)
 end
+local function barrierModel(def)
+    local name=baseName(def).."_baria"
+    local key=def.g.."_"..name
+    if not models[key] then key="fe3_"..name end
+    local shape=models[key]
+    if not istable(shape) then return end
+    local m=modelOf(key)
+    if IsValid(m) then
+        m.UFECenter=Vector(shape[1],shape[2],shape[3])
+        m.UFEHeightScale=shape[4]
+        return m
+    end
+end
+local function barrierPoint(e,d,s)
+    return e:GetPos()+(e:GetForward()*math.max(d.r+21,d.h*.36)+Vector(0,0,d.h*.57))*s
+end
+local function drawBarrier(m,at,angle,scale,alpha)
+    if not IsValid(m) then return end
+    scale=scale*m.UFEHeightScale
+    local offset=m.UFECenter*scale
+    offset:Rotate(angle)
+    showModel(m,at-offset,angle,scale,alpha)
+end
 local function remove(v)
     if v.parts then for _,p in ipairs(v.parts) do remove(p) end end
     if IsValid(v.model)then v.model:Remove() end
@@ -86,6 +111,16 @@ local function character(e)
 end
 local function joint(e,raw,fallback,offset)
     local idx=e:LookupBone(type(raw)=="number" and string.format("track_%03d",raw) or raw)
+    -- The compiler folds fixed DX effect bones into their parents. The
+    -- named attachment still carries the full animated muzzle transform.
+    if type(raw)=="number" and raw>=100 then
+        local d=character(e)
+        if d and d.g=="dx" then
+            local id=e:LookupAttachment("muzzle"..(raw-100))
+            local tip=id and id>0 and e:GetAttachment(id)
+            if tip then return tip.Pos end
+        end
+    end
     if not idx then return fallback end
     local m=e:GetBoneMatrix(idx)
     return m and (offset and m*offset or m:GetTranslation()) or fallback
@@ -192,7 +227,33 @@ local function swingGrip(e,count)
     end
 end
 
+-- The DX model carries both blades as moving joints. The original track
+-- only knows the arena distance, so guide the free part to the actual hit.
+local function twinBlades(e,v)
+    if not v.aim or e:GetUFEActionSerial()%65536~=v.serial then return end
+    local age=e:GetCycle()*v.length-v.fire
+    if age<=0 then return end
+    local back=age>v.travel
+    local t=back and (age-v.travel)/math.max(.01,v.length-v.fire-v.travel) or age/v.travel
+    t=math.Clamp(t,0,1)
+    local s=e:GetModelScale()
+    local arc=math.sin(t*math.pi)*(back and 66 or 26)*s
+    for i=0,1 do
+        local id=e:LookupBone(i==0 and "track_109" or "track_113")
+        local m=id and e:GetBoneMatrix(id)
+        if m then
+            local pos=LerpVector(back and 1-t or t,m:GetTranslation(),v.aim)
+            local a=m:GetAngles()
+            a:RotateAroundAxis(e:GetUp(),(i*2-1)*720*t)
+            m:SetAngles(a)
+            m:SetTranslation(pos+(e:GetRight()*(i*2-1)+e:GetUp()*.4)*arc)
+            e:SetBoneMatrix(id,m)
+        end
+    end
+end
+
 function ENT:Initialize()
+    self:UFEPlayerContact()
     self.UFEFirstPose=CurTime()+.09
     local id=self:GetUFEForm()
     changeForm(self,id~="" and id or self.UFEId)
@@ -203,6 +264,8 @@ function ENT:Initialize()
     self:AddCallback("BuildBonePositions",function(e,count)
         if scaleCache[e.UFEId] then restoreScale(e,count) end
         plantFeet(e,count)
+        local v=powers[e]
+        if v and v.fx=="twin_slugger" then twinBlades(e,v) end
         if e.UFESwinger and e:GetUFEMotion()==917 then swingGrip(e,count) end
     end)
 end
@@ -219,6 +282,17 @@ local function showParts(e,shift)
         e.UFEPartAction=id
     end
     if not spec then return end
+    local cycle=e:GetCycle()
+    if e.UFEId=="fe3_kj" and id==403 then
+        -- The main rig holds the assembly pose between the two moving clips.
+        -- Draw the opening of the split rig, then close it before the arms lift.
+        local phase=(cycle*85-25)/36
+        if phase<=0 or phase>=1 then
+            if e.UFEParts then clearParts(e) end
+            return
+        end
+        cycle=math.sin(phase*math.pi)*52/154
+    end
     e.UFEParts=e.UFEParts or {}
     local origin=e:GetPos()+shift+e:GetUFEAnchor()
     if e.UFEId=="fer_rgomo" and id==5 then
@@ -232,11 +306,14 @@ local function showParts(e,shift)
     end
     for i,part in ipairs(spec[4])do
         local start=part[3] or 0
-        if e:GetCycle()<start then continue end
+        if cycle<start then continue end
         local m=e.UFEParts[i]
         if not IsValid(m)then
             m=modelOf(part[1])
-            if not IsValid(m)then continue end
+            if not IsValid(m)then
+                if spec[3] then return end
+                continue
+            end
             m:ResetSequence(m:LookupSequence(string.format("a%03d",part[2])))
             m:SetPlaybackRate(0)
             e.UFEParts[i]=m
@@ -244,7 +321,7 @@ local function showParts(e,shift)
         if m:GetModelScale()~=e:GetModelScale() then m:SetModelScale(e:GetModelScale(),0) end
         m:SetPos(origin)
         m:SetAngles(e:GetAngles())
-        m:SetCycle((e:GetCycle()-start)/(1-start))
+        m:SetCycle((cycle-start)/(1-start))
         m:InvalidateBoneCache()
         m:SetupBones()
         if part[1]=="fer_rgomo_shippo" and part[2]==4 then
@@ -264,6 +341,24 @@ end
 -- Sample the level around the torso. Leave the native lights, specular
 -- response and surface colour intact, including flashes from a nearby hit.
 local visibleActors={}
+local radiant={}
+hook.Add("PreDrawHalos","UFE_SelfLight",function()
+    if colors.inPreview or not next(radiant) then return end
+    -- Batch the visible silhouettes. Do not reveal actors behind walls.
+    local levels={}
+    for e,power in pairs(radiant) do
+        radiant[e]=nil
+        if IsValid(e) and e:Health()>0 and e:GetUFEDisplacement():IsZero() then
+            local i=math.ceil(power*.03)
+            levels[i]=levels[i] or {}
+            table.insert(levels[i],e)
+        end
+    end
+    for i,group in pairs(levels) do
+        local blur=(3+2*i)*ScrH()/720
+        halo.Add(group,Color(255,185,70,i*68),blur,blur,1,true,false)
+    end
+end)
 local up=Vector(0,0,1)
 local function exposure(e,def,shift)
     local now=CurTime()
@@ -285,7 +380,7 @@ colors.exposure=exposure
 -- The model in the preview and the custom ragdoll skin only exist here.
 -- Sample directional light at their real height in the world.
 local sides={Vector(1,0,0),Vector(-1,0,0),Vector(0,1,0),Vector(0,-1,0),up,-up}
-function colors.scaledLight(model,point)
+function colors.scaledLight(model,point,aura)
     local now=CurTime()
     if now>=(model.UFERefreshLight or 0) then
         model.UFERefreshLight=now+.12
@@ -293,7 +388,10 @@ function colors.scaledLight(model,point)
         for i,dir in ipairs(sides) do model.UFELightCube[i]=render.ComputeLighting(point,dir) end
     end
     render.SuppressEngineLighting(true)
-    for i,c in ipairs(model.UFELightCube) do render.SetModelLighting(i-1,c.x,c.y,c.z) end
+    local power=(aura or 0)*.01
+    for i,c in ipairs(model.UFELightCube) do
+        render.SetModelLighting(i-1,c.x+1.35*power,c.y+.82*power,c.z+.28*power)
+    end
 end
 
 local function contactShade(e,point,size,scale,alpha,angle)
@@ -417,6 +515,23 @@ function ENT:Draw(flags)
     if inSkybox or colors.inPreview then return end
     -- The initial network update may precede the first AI tick.
     if self.UFEFirstPose and CurTime()<self.UFEFirstPose and self:GetUFEActionSerial()<2 then return end
+    -- A damage hook can replace the networked pose after the server's last
+    -- Think. Recover just the visible sequence, without replaying the action.
+    local model,id=self:GetModel(),self:GetUFEMotion()
+    if model~=self.UFESequenceModel or id~=self.UFESequenceMotion then
+        local helper=helpers[self.UFEId] and helpers[self.UFEId][id]
+        self.UFESequenceModel,self.UFESequenceMotion=model,id
+        self.UFEExpectedSequence=self:LookupSequence(string.format("a%03d",helper and helper[1] or id))
+    end
+    local body=self.UFEExpectedSequence
+    if body<0 then return end
+    if self:GetSequence()~=body then
+        local cycle,rate=self:GetCycle(),self:GetPlaybackRate()
+        self:ResetSequence(body)
+        self:SetCycle(cycle)
+        self:SetPlaybackRate(rate)
+        self:InvalidateBoneCache()
+    end
     if self:GetUFEMotion()==917 and IsValid(self.UFESwinger) then
         self.UFESwinger:SetupBones()
         self:InvalidateBoneCache()
@@ -450,8 +565,22 @@ function ENT:Draw(flags)
     if self.UFEArrivalPhase then render.SetBlend(blend*math.Clamp((age-.12)/.31,0,1))
     elseif self.UFEBlowout then render.SetBlend(blend*math.Clamp((self.UFEBlowout-CurTime())/.31,0,1)) end
     if not hide then
-        local used=capture<=0 and colors.bind(self,self.UFEId,self:GetUFEColorway(),self:GetNWBool("UFECorpse"))
+        local used,aura
+        if capture<=0 then used,aura=colors.bind(self,self.UFEId,self:GetUFEColorway(),self:GetNWBool("UFECorpse")) end
+        if aura and aura>0 then
+            local h=roster[self.UFEId].h*self:GetModelScale()
+            local center=self:GetPos()+shift+up*(h*.52)
+            colors.scaledLight(self,center,aura)
+            if aura>=10 then radiant[self]=aura end
+            if not colors.inPreview and center:DistToSqr(EyePos())<math.max(2400,h*8)^2 then
+                -- The model already has the emission term above. Do not
+                -- light it again from the previous interpolated position.
+                local lamp=light(center,Color(255,181,75),math.min(h*1.45,1600),35000+self:EntIndex(),aura*.024)
+                if lamp then lamp.nomodel=true end
+            end
+        end
         self:DrawModel(flags)
+        if aura and aura>0 then render.SuppressEngineLighting(false) end
         colors.clear(used)
         visibleActors[self]=true
     end
@@ -580,7 +709,7 @@ local function chargeFlash(v,origin,left,s)
     return true
 end
 
-local durations={[0]=1.86,.19,.35,.48,.56,.92,.64,.32,1.94,.29,8,.87,1.14,.76,.68,1,2.45,.59,[20]=1.18,[21]=1.28,[22]=1.94}
+local durations={[0]=1.86,.19,.35,.48,.56,.92,.64,.32,1.94,.29,8,.87,1.14,.76,.68,1,2.45,.59,[20]=1.18,[21]=1.28,[22]=1.94,[24]=.2}
 net.Receive("ufe_effect",function()
     local e=net.ReadEntity()
     local code=net.ReadUInt(5)
@@ -610,8 +739,13 @@ net.Receive("ufe_effect",function()
             v.serial=net.ReadUInt(16)
             v.hit=net.ReadUInt(6)
         end
-        local phase=slot>0 and phases[def.g.."_"..def.n.."_"..slot]
+        local phase=slot>0 and phases[(def.template or def.g.."_"..def.n).."_"..slot]
         v.impact=phase and phase.impact
+        local cast=powers[e]
+        if cast and cast.serial==v.serial and cast.num==slot and cast.fx=="ice" then
+            v.ice=true
+            v.hitColor={117,222,255}
+        end
     end
     if code==0 then
         if not IsValid(e) then return end
@@ -619,6 +753,13 @@ net.Receive("ufe_effect",function()
         v.air=support(def)
         if not v.air then return end
         if v.air.model then v.model=modelOf(v.air.model) end
+    end
+    if code==24 then
+        v.target=net.ReadEntity()
+        if IsValid(v.target) then v.initial=v.target:GetPos() end
+        v.goal=net.ReadVector()
+        v.serial=net.ReadUInt(16)
+        v.travel,v.time=size,size+.035
     end
     if code==15 then
         v.serial=net.ReadUInt(16)
@@ -633,10 +774,9 @@ net.Receive("ufe_effect",function()
         contact(v)
     end
     if code==2 and IsValid(e) then
-        local target=e:GetForward()
-        v.plane=e:GetPos()+target*(def.r+21)*scale
-        v.direction=target:Angle()
-        v.model=modelOf(def.g.."_"..n.."_baria") or modelOf("fe3_"..n.."_baria")
+        v.plane=barrierPoint(e,def,scale)
+        v.direction=e:GetAngles()
+        v.model=barrierModel(def)
     end
     if code==8 then
         if IsValid(e) then e.UFEBlowout=CurTime()+.35 end
@@ -732,8 +872,31 @@ local function impact(v,t)
     if v.def.drawImpact and v.def.drawImpact(v,t) then return end
     local p=v.origin
     if code==21 or code==22 then return finishImpact(v,t) end
+    if code==24 then
+        if not IsValid(v.ent) or v.ent:GetUFEActionSerial()%65536~=v.serial then return end
+        local age=t*v.time/v.travel
+        local c=v.def.n=="vaki" and Color(255,153,50) or Color(102,204,255)
+        local goal=v.initial and IsValid(v.target) and v.goal+v.target:GetPos()-v.initial or v.goal
+        local tip=LerpVector(math.min(1,age),p,goal)
+        local trail=LerpVector(math.Clamp(age-.55,0,1),p,tip)
+        local w=v.scale*math.min(1,(1-t)*4)
+        beam("ray",trail,tip,12*w,c)
+        beam("ray",trail,tip,3*w,color_white)
+        sprite("glow",tip,35*w,35*w,c)
+        sprite("flash",tip,17*w,17*w,color_white)
+        return
+    end
     local bright=Color(255,255,255,255*fade)
     local color=colorOf(v.def,232*fade)
+    if v.ice then
+        color=Color(117,222,255,230*fade)
+        local w=(66+143*math.sqrt(t))*s
+        for j=0,3 do
+            local a=j*1.57+v.jitter
+            local drift=Vector(math.sin(a),math.cos(a),j*.3-.78)*t*w*.43
+            sprite("beam_mist_"..j,p+drift,w,w,Color(187,230,255,227*fade))
+        end
+    end
     if v.impact then
         sourceFlash(v.impact,p,t,v.scale,math.min(1,fade*3))
     end
@@ -852,7 +1015,7 @@ local function impact(v,t)
         sprite("glow",p,56*s*fade,56*s*fade,bright)
         if big and not native then sprite("expl_"..v.pal.."_"..math.floor(t*15.99),p,96*s,96*s,bright) end
         if code==2 then
-            if v.plane then showModel(v.model,v.plane,v.direction,1.25*v.scale,.65*fade) end
+            if v.plane then drawBarrier(v.model,v.plane,v.direction,v.scale,.65*fade) end
             render.SetMaterial(getmat("shock"))
             render.DrawQuadEasy(p,v.direction and v.direction:Forward() or Vector(0,0,1),144*s,144*s,color,t*60)
         end
@@ -1085,11 +1248,11 @@ net.Receive("ufe_power",function()
     local n=baseName(def)
     local previous=powers[e]
     if previous then remove(previous) end
-    local v={ent=e,target=target,serial=serial,num=num,def=def,style=style,path=traces[tag],start=start,length=length,fire=fire,rate=rate,
+    local v={received=CurTime(),ent=e,target=target,serial=serial,num=num,def=def,style=style,path=traces[tag],start=start,length=length,fire=fire,rate=rate,
         travel=travel,duration=fire+span,shot=projectile[n] or "man",pal=originalPal[n] and n or "any"}
     v.emitter,v.fx=net.ReadString(),net.ReadString()
     if v.fx=="spear" then v.duration=length end
-    local slot=def.g.."_"..def.n.."_"..num
+    local slot=(def.template or def.g.."_"..def.n).."_"..num
     local phase=phases[slot]
     v.charge=phase and phase.charge
     local layer=beamLayers[slot]
@@ -1121,7 +1284,15 @@ net.Receive("ufe_power",function()
     if net.ReadBool() then
         v.partner,v.partnerId=net.ReadEntity(),net.ReadString()
     end
-    if castModels[v.fx] then
+    if net.BytesLeft()>0 and net.ReadBool() then
+        v.preview=true
+        local frame=net.ReadInt(17)
+        if frame>=0 then v.frozen=frame/(60*rate) end
+    end
+    if def.g=="ps04" and v.fx=="rock" then
+        v.model=ClientsideModel("models/ufe/support/ps04_rock.mdl",RENDERGROUP_TRANSLUCENT)
+        if IsValid(v.model) then v.model:SetNoDraw(true) end
+    elseif castModels[v.fx] then
         v.model=modelOf(castModels[v.fx])
     elseif v.fx=="slugger" then
         v.model=modelOf(def.g.."_sev_ef1") or modelOf("fe3_sev_ef1")
@@ -1143,28 +1314,39 @@ net.Receive("ufe_power",function()
 end)
 
 local rays=include("ufe/cl_rays.lua")(getmat,beam,sprite,light,joint,rayClock)
+-- On the PS2 film models the fingertips point down local +X.
+local function handShift(def,reach)
+    return def.g=="ps04" and Vector(reach,0,0) or Vector(0,-reach,0)
+end
 local function muzzle(v)
     local e,d=v.ent,v.def
     local scale=e:GetModelScale()
     local cen=actorCenter(e,d)
     if d.muzzle then return d.muzzle(v,cen,joint) end
+    local tips=d.castPoints and d.castPoints[v.num]
+    if tips then
+        if v.emitter=="barrels" then return joint(e,tips[2][1],cen) end
+        local left=rays.nozzle(v,-1,cen)
+        return tips[2] and (left+rays.nozzle(v,1,cen))*.5 or left
+    end
     local head=cen+Vector(0,0,d.h*.23*scale)
     local n=baseName(d)
     local socket=v.emitter
     local forward=e:GetForward()
     local function palm(bone,reach)
-        return joint(e,bone,cen,Vector(0,-reach,0))
+        return joint(e,bone,cen,handShift(d,reach))
     end
-    if v.fx=="cannon" then
+    if v.fx=="cannon" or d.g=="fe3" and n=="vaki" and (socket=="left" or socket=="right") then
         if socket=="right" or socket=="left" then return rays.nozzle(v,socket=="left" and -1 or 1,cen) end
         return (rays.nozzle(v,-1,cen)+rays.nozzle(v,1,cen))*.5
     end
+    if v.fx=="saw" and d.g=="ps04" then return palm(22,17) end
     if v.fx=="spear" or v.fx=="spark" or v.fx=="lance" then return palm(22,14) end
     if socket=="foot" then return joint(e,5,cen) end
     if tonumber(socket) then return joint(e,tonumber(socket),cen) end
     if n=="bem" and v.fx=="rubble" then return joint(e,0,cen)+(forward*55+Vector(0,0,13))*scale end
     if n=="ganq" then return joint(e,10,cen)+(forward*45+Vector(0,0,28))*scale end
-    if n=="gata" then return joint(e,0,cen,Vector(0,155,215)) end
+    if n=="gata" then return joint(e,0,cen,v.fx=="haze" and Vector(0,158.25,181.11) or Vector(0,155,215)) end
     if n=="bul" then return cen+forward*d.r*scale end
     if v.fx=="ice" and (n=="tyrant" or n=="rtai1") then
         return joint(e,0,cen)+(forward*(n=="rtai1" and 63 or 42)+Vector(0,0,8))*scale
@@ -1175,7 +1357,7 @@ local function muzzle(v)
         return LerpVector(.55,joint(e,hand-1,cen),palm(hand,18))+forward*7*scale
     elseif socket=="right" or socket=="left" then
         return palm(socket=="right" and 22 or 18,v.fx=="m87" and 26 or 19)
-    elseif socket=="palms" or socket=="claws" or socket=="eyes" then
+    elseif socket=="palms" or socket=="nostrils" or socket=="claws" or socket=="eyes" then
         return (rays.nozzle(v,-1,head)+rays.nozzle(v,1,head))*.5
     elseif socket=="hands" then
         return (palm(18,14)+palm(22,14))*.5+forward*5*scale
@@ -1189,6 +1371,10 @@ local function muzzle(v)
     elseif socket=="belt" then
         return joint(e,0,cen)+(forward*20+Vector(0,0,6))*scale
     elseif socket=="body" then
+        if e.UFEId=="fe3_kj" and e.UFEParts and e:GetUFEMotion()==403 and IsValid(e.UFEParts[1]) then
+            return joint(e.UFEParts[1],10,cen)+forward*24*scale
+        end
+        if v.fx=="feed" then return (joint(e,134,cen)+joint(e,139,cen))*.5 end
         if n=="rele" then return joint(e,79,cen,Vector(5.69,18.63,32.07)) end
         return joint(e,10,cen)+forward*math.min(d.r,60)*scale
     elseif socket=="spike" then
@@ -1234,7 +1420,7 @@ local clash=include("ufe/cl_clash.lua")(powers,muzzle,sprite,beam,light,getmat)
 local function zoffy(v,origin,dest,seconds,key)
     local e=v.ent
     local s=e:GetModelScale()
-    local a,b=v.fx=="m87" and (v.num==1 or v.def.g=="fe0"),v.fx=="m87" and v.num==3 and v.def.g=="fe3"
+    local a,b=v.fx=="m87" and (v.num==1 or v.def.g=="fe0" or v.def.template=="fe0_zof"),v.fx=="m87" and v.num==3 and v.def.g=="fe3"
     local white=Color(244,252,255)
     local blue=v.layer and rays.color(v) or Color(73,155,255)
     local elapsed=seconds-v.fire
@@ -1247,12 +1433,12 @@ local function zoffy(v,origin,dest,seconds,key)
         local size=(17+28*q+3*math.sin(3*f))*s*q^.36
         if a and f< -51 then
             local k=math.Clamp((-51-f)/16,0,1)
-            local left=joint(e,18,origin,Vector(0,-23,0))
+            local left=joint(e,18,origin,handShift(v.def,23))
             sprite("glow",left,size*k,size*k,blue)
             sprite("stars",left,size*.55*k,size*.55*k,white)
         elseif not a and not b then
             blue=Color(255,171,68)
-            sprite("glow",joint(e,18,origin,Vector(0,-24,0)),size,size,blue)
+            sprite("glow",joint(e,18,origin,handShift(v.def,24)),size,size,blue)
         end
         if not chargeFlash(v,origin,-f/60,s) then
             sprite("glow",origin,size*1.45,size*1.45,blue)
@@ -1266,7 +1452,7 @@ local function zoffy(v,origin,dest,seconds,key)
     local front=LerpVector(travel,origin,dest)
     if not a and not b then
         blue=Color(255,169,69)
-        local left=joint(e,18,origin,Vector(0,-27,0))
+        local left=joint(e,18,origin,handShift(v.def,27))
         for _,start in ipairs({left,origin}) do
             local tip=v.clash and front or start+(front-origin)
             if not rays.original(v,start,tip,f/60,blue,fade,s) then
@@ -1455,6 +1641,9 @@ local function castObject(v,at,axis,progress,fade)
             local offset=right*i*math.sin(progress*math.pi)*112*s
             showModel(v.model,at+offset-up*(v.def.h*.57*s),angle,1.25*s,fade*.8)
         end
+    elseif fx=="feather" and v.emitter=="22" then
+        angle.p=angle.p+90
+        showModel(v.model,at,angle,s,fade)
     elseif fx=="army" or fx=="feather" then
         for i=-2,2 do
             local side=math.sin(progress*math.pi)
@@ -1482,10 +1671,11 @@ local function projectileFx(v,origin,dest,seconds,point,main,c,key)
     local disc=v.style=="disc"
     local slash=objects.ultraSlash(v)
     local missile=fx=="missile" or fx=="salvo" or fx=="hornshot"
-    local size=(slash and slash.width or fx=="zolbig" and 164 or fx=="zolsmall" and 82 or v.volley and 41 or disc and 96 or 87)*scale
+    local size=(slash and slash.width or fx=="zolbig" and 164 or fx=="zolsmall" and 82 or fx=="gatling" and 16 or fx=="barrage" and 22 or v.volley and 41 or disc and 96 or 87)*scale
     local up,right=Vector(0,0,1),e:GetRight()
     local claws=v.emitter=="claws" and v.style=="shot"
-    local count=v.volley and #v.volley or (claws or fx=="salvo") and 2 or 1
+    local fullSalvo=fx=="salvo" and v.def.g=="fe3" and not v.volley
+    local count=v.volley and #v.volley or fullSalvo and 4 or (claws or fx=="salvo") and 2 or 1
     if claws then size=size*.68 end
     local brightest
     for i=1,count do
@@ -1497,14 +1687,27 @@ local function projectileFx(v,origin,dest,seconds,point,main,c,key)
             local start=v.starts[i]
             if not start then
                 start=i==1 and v.ignite or origin
-                if claws or v.emitter=="palms" then start=rays.nozzle(v,i%2==1 and 1 or -1,origin) end
-                if fx=="salvo" then start=joint(e,i%2==1 and 22 or 18,origin,Vector(0,-23,0)) end
+                if v.def.g=="fe3" and (fx=="salvo" or v.emitter=="nostrils") then
+                    start=rays.nozzle(v,i%2==1 and -1 or 1,origin,fullSalvo and i>2)
+                elseif fx=="salvo" then start=joint(e,i%2==1 and 22 or 18,origin,Vector(0,-23,0))
+                elseif claws or v.emitter=="palms" then start=rays.nozzle(v,i%2==1 and 1 or -1,origin) end
                 if fx=="vulcan" then start=joint(e,v.emitter:sub(i,i)=="L" and 18 or 22,origin,Vector(0,-23,0)) end
+                if fx=="shell" or fx=="barrage" then start=joint(e,v.def.castPoints[v.num][i][1],origin) end
                 local d=v.volley and character(v.target)
                 v.ends[i]=d and rayClock.volleyGoal(actorCenter(e,v.def),dest,actorCenter(v.target,d),scale) or dest
                 start,v.ends[i]=rayClock.launchPoint(v,start,v.ends[i])
                 v.starts[i]=start
+                if fx=="shell" then
+                    local shell=EffectData()
+                    shell:SetEntity(e)
+                    shell:SetOrigin(start)
+                    shell:SetStart(v.ends[i])
+                    shell:SetScale(scale)
+                    shell:SetMagnitude(v.travel*100)
+                    util.Effect("ufe_cannon",shell)
+                end
             end
+            if fx=="shell" then return end
             local axis=(v.ends[i]-start):GetNormalized()
             local t=age/v.travel
             local at=LerpVector(t,start,v.ends[i])
@@ -1513,6 +1716,18 @@ local function projectileFx(v,origin,dest,seconds,point,main,c,key)
             end
             if start==v.ends[i] then
                 sprite("stars",at,size,size,main)
+            elseif fx=="gatling" then
+                local fade=math.max(0,1-t*1.7)
+                if fade>0 then
+                    local w=size*(1.3+2.4*t)
+                    local ring=start+axis*size*(.4+t)
+                    local flash=Color(255,228,162,255*fade)
+                    render.SetMaterial(getmat("shock"))
+                    render.DrawQuadEasy(ring,axis,w,w,flash,0)
+                    render.DrawQuadEasy(ring,-axis,w,w,flash,0)
+                    sprite("stars",start,w,w,flash)
+                end
+                sprite("glow",at,size*.85,size*.85,color_white)
             elseif missile then
                 castObject(v,at,axis,t,1)
                 local exhaust=at-axis*17*scale
@@ -1560,6 +1775,10 @@ end
 
 local function power(v,seconds)
     local e=v.ent
+    if v.frozen then
+        -- Keep the cast in the actor's local space while the physgun poses it.
+        v.aim,v.ignite,v.axis,v.goal=nil,nil,nil,nil
+    end
     if v.fx=="triple" then
         if not v.parts then
             v.parts={}
@@ -1567,7 +1786,7 @@ local function power(v,seconds)
                 local fire=v.fire+v.volley[i]
                 v.parts[i]={ent=e,target=v.target,def=v.def,style="ray",num=1,emitter=stage[1],
                     fx=stage[2],layer=stage[4],rate=v.rate,length=v.length,fire=fire,travel=v.travel,
-                    duration=fire+stage[3]/(60*v.rate),pal=v.pal}
+                    duration=fire+stage[3]/(60*v.rate),pal=v.pal,frozen=v.frozen}
             end
         end
         for _,p in ipairs(v.parts) do
@@ -1581,6 +1800,12 @@ local function power(v,seconds)
     if v.fx=="bodyshock" then return rays.bodySpark(v,seconds,53000+e:EntIndex()%4096) end
     local scale=e:GetModelScale()
     local origin=muzzle(v)
+    if v.fx=="saw" and v.def.g=="ps04" then
+        -- Rest the rim on the hand and keep that same center at release.
+        local disc=objects.ultraSlash(v)
+        local grow=math.Clamp((seconds*v.rate*60-disc.frame)/disc.grow,0,1)
+        origin=origin+Vector(0,0,disc.width*.4*grow*scale)
+    end
     local n=baseName(v.def)
     local dir,right,up=e:GetForward(),e:GetRight(),Vector(0,0,1)
     local dest=actorCenter(e,v.def)+dir*460*scale
@@ -1596,16 +1821,14 @@ local function power(v,seconds)
     if not v.unblockable and IsValid(target) and target.GetUFEBlockSource and target:GetUFEBlockSource()==e then
         local d=character(target)
         local shield=target:GetModelScale()
-        local base=target:GetPos()+target:GetForward()*(d.r+21)*shield
-        dest=base+Vector(0,0,d.h*.57*shield)
+        dest=barrierPoint(target,d,shield)
         if not v.shieldT then
             v.shieldT=seconds
-            local name=baseName(d).."_baria"
-            v.shield=modelOf(d.g.."_"..name) or modelOf("fe3_"..name)
+            v.shield=barrierModel(d)
         end
         local a=math.Clamp((seconds-v.shieldT)*5,0,1)*math.Clamp((v.duration-seconds)*9,0,1)
         local normal,side=target:GetForward(),target:GetRight()
-        showModel(v.shield,base,target:GetAngles(),1.2*shield,.44*a)
+        drawBarrier(v.shield,dest,target:GetAngles(),shield,.44*a)
         local blue=Color(76,191,255,160*a)
         render.SetMaterial(getmat("shock"))
         render.DrawQuadEasy(dest,normal,162*shield,162*shield,blue,seconds*35)
@@ -1620,6 +1843,7 @@ local function power(v,seconds)
         render.EndBeam()
         sprite("glow",dest,66*shield,158*shield,Color(59,164,255,98*a))
     elseif v.shieldT then
+        if IsValid(v.shield) then v.shield:Remove() end
         v.shieldT=nil
     end
     if v.partnerId then origin=joinRay(v,seconds,dest) or origin end
@@ -1640,7 +1864,7 @@ local function power(v,seconds)
         if v.clash then
             dest=clash.endpoint(v,origin,seconds)
         elseif not v.flashes and (v.style=="ray" or v.style=="arc") then
-            if v.fx=="double" and not v.second and seconds>=v.fire+v.volley[2] then
+            if v.fx=="double" and v.volley and v.volley[2] and not v.second and seconds>=v.fire+v.volley[2] then
                 v.second=true
                 v.ignite=joint(e,18,origin,Vector(0,-19,0))
                 v.axis=nil
@@ -1675,9 +1899,27 @@ local function power(v,seconds)
     local white=Color(255,255,255)
     local c=Color(math.max(main.r*.65,rgb.r),math.max(main.g*.65,rgb.g),math.max(main.b*.65,rgb.b))
     local key=53000+e:EntIndex()%4096
+    if v.fx=="twin_slugger" then
+        if seconds>=v.fire then
+            local tint=Color(94,206,255,190)
+            for id=109,113,4 do
+                local pt=joint(e,id)
+                if pt then
+                    sprite("glow",pt,43*scale,43*scale,tint)
+                    if v[id] and pt:Distance(v[id])<210*scale then beam("beam_tail",pt,v[id],9*scale,tint) end
+                    v[id]=pt
+                end
+            end
+        end
+        return
+    end
     if v.fx=="slugger" and IsValid(v.model) then return slugger(v,origin,dest,seconds,main,key) end
     if v.fx=="legend" or v.fx=="ultrakey" then return finisher(v,origin,seconds,key) end
-    if v.flashes and seconds>=v.fire then return rays.flashes(v,origin,dest,seconds,main,key) end
+    if v.flashes and seconds>=v.fire then
+        local d=not v.shieldT and character(target)
+        if d then dest=rayClock.volleyGoal(actorCenter(e,v.def),dest,actorCenter(target,d),scale) end
+        return rays.flashes(v,origin,dest,seconds,main,key)
+    end
     if v.fx=="wind" then
         -- The hurricane is aimed at the body lifted by this duet. Feet and
         -- the entity origin remain on the floor during the aerial clip.
@@ -1715,7 +1957,7 @@ local function power(v,seconds)
             end
             return
         end
-        if v.fx=="vulcan" or v.fx=="finger" then return end
+        if v.fx=="vulcan" or v.fx=="finger" or v.fx=="shell" or v.fx=="gatling" then return end
         local charging=v.fx~=""
         if charging and left>2.3 and (not v.rushStart or seconds<v.rushStart) then return end
         if charging then
@@ -1725,7 +1967,8 @@ local function power(v,seconds)
         local amp=charging and math.Clamp(1-left/2.3,0,1)^1.65 or math.max(.06,pct^1.5)
         local s=(10+amp*((charging and 57 or 92)+7*math.sin(seconds*29)))*scale
         if v.style=="rush" and n~="gomo" and not v.rushStart then origin=actorCenter(e,v.def) end
-        if v.emitter=="claws" and v.style=="shot" or v.emitter=="palms" and (v.fx=="cannon" or v.fx=="pulse" or v.fx=="cosmic") then
+        if (v.style=="ray" or v.style=="arc" or v.style=="shot") and rays.paired(v.emitter) then
+            if v.emitter=="eyes" then s=s*.55 end
             for side=-1,1,2 do
                 local tip=rays.nozzle(v,side,origin)
                 if not chargeFlash(v,tip,left,scale*.7) then
@@ -1891,11 +2134,19 @@ hook.Add("PostDrawTranslucentRenderables","ufe_duel_fx",function(depth, sky)
         visibleActors[e]=nil
     end
     for e,v in pairs(powers) do
-        local t=now-v.start
+        if IsValid(e) and not v.frozen then
+            if e:GetNWBool("ufe_still") then
+                v.still=v.still or now
+            elseif v.still then
+                local dt=now-v.still
+                v.start,v.still=v.start+dt,nil
+            end
+        end
+        local t=v.frozen or (v.still or now)-v.start
         local changed=IsValid(e) and e:GetUFEActionSerial()%65536~=v.serial
         if IsValid(e) and not changed then
             v.seen=true
-            t=rayClock.time(v,t,e:GetCycle())
+            if not v.frozen then t=rayClock.time(v,t,e:GetCycle()) end
             if v.clash then t=clash.time(v,now,t) end
             v.age=t-v.fire
             -- Keep drawing at the socket until the replicated bodygroup returns.
@@ -1903,7 +2154,7 @@ hook.Add("PostDrawTranslucentRenderables","ufe_duel_fx",function(depth, sky)
                 t=math.min(t,v.duration)
             end
         end
-        if not IsValid(e) or t>v.duration or (changed and (v.seen or t>.25)) then
+        if not IsValid(e) or t>v.duration or (changed and (v.seen or now-v.received>.5)) then
             remove(v)
             powers[e]=nil
         elseif not changed and t>=0 and EyePos():DistToSqr(e:GetPos())<(4500*math.max(1,e:GetModelScale()))^2 then power(v,t) end

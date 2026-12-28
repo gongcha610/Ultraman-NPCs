@@ -1,5 +1,12 @@
 if SERVER then
     AddCSLuaFile()
+    AddCSLuaFile("ufe/control.lua")
+    AddCSLuaFile("ufe/player_contact.lua")
+    AddCSLuaFile("ufe/fight.lua")
+    AddCSLuaFile("ufe/device_map.lua")
+    AddCSLuaFile("ufe/cl_changer.lua")
+    AddCSLuaFile("ufe/units.lua")
+    AddCSLuaFile("ufe/cl_input.lua")
     AddCSLuaFile("ufe/roster.lua")
     AddCSLuaFile("ufe/paths.lua")
     AddCSLuaFile("ufe/cl_body.lua")
@@ -29,8 +36,10 @@ if SERVER then
     AddCSLuaFile("ufe/timers.lua")
     AddCSLuaFile("ufe/cl_viewer.lua")
     AddCSLuaFile("ufe/cl_tune.lua")
+    AddCSLuaFile("ufe/cl_bars.lua")
     AddCSLuaFile("ufe/editor.lua")
     AddCSLuaFile("ufe/cl_personal.lua")
+    AddCSLuaFile("ufe/cl_variants.lua")
     AddCSLuaFile("ufe/cl_colors.lua")
     AddCSLuaFile("ufe/palettes.lua")
     AddCSLuaFile("ufe/cl_menu.lua")
@@ -47,6 +56,9 @@ end
 
 cleanup.Register("ufe_bodies")
 local english=include("ufe/english.lua")
+local colors=CLIENT and include("ufe/cl_colors.lua")
+local squad=SERVER and include("ufe/sv_squad.lua")
+local units,registerUnits=include("ufe/units.lua")(english,colors,squad)
 local lang
 local roster = include("ufe/roster.lua")
 for _,name in ipairs(file.Find("ufe/extra/*.lua","LUA")) do
@@ -59,6 +71,7 @@ local base = {
     IsUFE = true, Spawnable = false, AdminOnly = false,
     RenderGroup = RENDERGROUP_BOTH
 }
+include("ufe/player_contact.lua")(base)
 function base:UFERedTimer()
     local hp=self:Health()
     return hp>0 and hp*100<self:GetMaxHealth()*31
@@ -74,38 +87,43 @@ function base:SetupDataTables()
     self:NetworkVar("String",0,"UFEForm")
     self:NetworkVar("String",1,"UFEColorway")
     self:NetworkVar("Int",2,"UFESide")
+    self:NetworkVar("Int",3,"UFEChargeLevel")
+    self:NetworkVar("Int",4,"UFEStunLevel")
+    self:NetworkVar("Int",5,"UFEPowerTier")
 end
 if SERVER then
     local tune=include("ufe/sv_tune.lua")(base, roster)
-    include("ufe/sv_editor.lua")(base, roster, tune)
+    include("ufe/control.lua")(roster,nil,tune)
+    include("ufe/sv_editor.lua")(base, roster, tune, units)
     local passage=include("ufe/sv_passage.lua")(base, include("ufe/sv_forms.lua"))
     include("ufe/sv_retreat.lua")(base, passage)
-    include("ufe/sv_targets.lua")(base)
-    include("ufe/sv_actor.lua")(base, roster)
-    include("ufe/sv_body.lua")(base)
+    include("ufe/sv_targets.lua")(base,tune.defaults)
+    include("ufe/sv_actor.lua")(base, roster,squad)
+    include("ufe/sv_body.lua")(base,passage.fixed)
     include("ufe/sv_life.lua")(base)
     include("ufe/sv_signal.lua")(base, roster)
     include("ufe/sv_viewer.lua")(base)
 else
-    lang=include("ufe/cl_language.lua")(roster,english)
+    lang=include("ufe/cl_language.lua")(roster,english,units)
     spawnmenu.AddContentType("ufe_npc",lang.icon)
-    local colors=include("ufe/cl_colors.lua")
     include("ufe/cl_fx.lua")(base, roster, colors)
     include("ufe/cl_quake.lua")
     include("ufe/cl_music.lua")(roster)
     local menu=include("ufe/cl_menu.lua")
-    menu.lang=lang
+    menu.lang,menu.units=lang,units
+    include("ufe/control.lua")(roster,menu)
     include("ufe/cl_scale.lua")(roster,menu,colors)
     include("ufe/cl_viewer.lua")(roster, menu)
     include("ufe/cl_tune.lua")(roster,menu)
     include("ufe/cl_personal.lua")(roster,menu,colors)
 end
+registerUnits(lang)
 scripted_ents.Register(base, "ufe_actor_base")
 
 for id, def in pairs(roster) do
     local class = "npc_ufe_" .. id
     local name=lang and lang.text(def.label) or def.label
-    local cat=lang and lang.text(def.cat) or def.cat
+    local cat=lang and lang.category(def.cat) or def.cat
     def.en=english[def.label]
     local ent = {
         Type = "nextbot", Base = "ufe_actor_base", PrintName = name,

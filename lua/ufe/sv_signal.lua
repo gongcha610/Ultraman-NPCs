@@ -6,7 +6,7 @@ local heisei={"tiga","dyna","gaia","agul"}
 local cosmos={"cos","jus","lege"}
 local teams={tiga=heisei,dyna=heisei,gaia={"agul","tiga","dyna"},agul={"gaia","tiga","dyna"},
     cos=cosmos,jus=cosmos,lege=cosmos,leo={"astra","sev","man"},astra={"leo","sev","man"}}
-local aliases={gaia2="gaia",agul2="agul",ag2="agul",gaa="gaia",dna="dyna",dnm="dyna",dns="dyna",
+local aliases={ultra="man",ultraa="man",ultrac="man",ultraj="jack",zofy="zof",gaia2="gaia",agul2="agul",ag2="agul",gaa="gaia",dna="dyna",dnm="dyna",dns="dyna",
     tga="tiga",tgp="tiga",tgs="tiga",jak="jack",tar="taro"}
 local function family(d)
     local name=d.n:match("^[^_]+")
@@ -132,6 +132,8 @@ function ENT:UFESendSignal(w,now)
                 undo.SetCustomUndoText((en and "Undone " or "已撤销")..label)
                 undo.Finish(label)
             end
+            -- A temporary doorway or entrance size must not become a recruit's permanent scale.
+            if self.UFECompact then helper.UFECompact={entry=at,size=self.UFECompact.size} end
             if helper.UFESize~=self.UFESize then
                 helper.UFESize=self.UFESize
                 helper:UFEApplySize()

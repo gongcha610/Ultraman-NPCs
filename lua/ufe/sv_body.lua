@@ -1,4 +1,4 @@
-return function(ENT)
+return function(ENT,fixed)
 local up=Vector(0,0,1)
 local sizes=include("ufe/body_sizes.lua")
 local rigs=include("ufe/body_rigs.lua")
@@ -16,16 +16,24 @@ local function route(e,foe,p,goal,dir,reach,first,under)
     if under then
         start={e,foe}
         for _,ent in ipairs(ents.FindInBox(p-Vector(r,r,64*s),p+Vector(r,r,25*s))) do
-            if corpse(ent) then start[#start+1]=ent end
+            if corpse(ent) then
+                -- Ignoring a whole pile yields a walk straight into the next body.
+                if #start>2 then return end
+                start[#start+1]=ent
+            end
         end
     end
     local margin=r+9*s
     local mins,maxs=Vector(-margin,-margin,1.5*s),Vector(margin,margin,e.UFEDef.h)
+    -- A nearby ragdoll can overlap the clearance margin on both sides.
+    -- Leave the starting position at the same width as the initial probe.
+    local fromMin,fromMax=Vector(-r,-r,1.5*s),Vector(r,r,e.UFEDef.h)
     local function leg(a,b,filter)
         local floor=util.TraceLine({start=b+up*36*s,endpos=b-up*74*s,filter=avoid,mask=MASK_NPCSOLID})
         if floor.StartSolid or not floor.Hit or floor.HitNormal.z<.72 or corpse(floor.Entity) then return end
         b=floor.HitPos
-        if util.TraceHull({start=a,endpos=b,mins=mins,maxs=maxs,filter=filter,mask=MASK_NPCSOLID}).Hit then return end
+        if util.TraceHull({start=a,endpos=b,mins=a==p and fromMin or mins,maxs=a==p and fromMax or maxs,
+            filter=filter,mask=MASK_NPCSOLID}).Hit then return end
         local mid=(a+b)*.5
         if not util.TraceLine({start=mid+up*31*s,endpos=mid-up*68*s,filter=avoid,mask=MASK_NPCSOLID}).Hit then return end
         return b
@@ -81,7 +89,12 @@ function ENT:UFEAroundBody(foe,now,gap,close,lane)
         if not corpse(body) then return end
         local first=lane and (dir.x*lane.y-dir.y*lane.x>0 and 1 or -1) or self.UFEDetour or 1
         q=route(self,foe,p,goal,dir,gap+(close-gap)*.48,first,under)
-        if not q then self.UFEBodyRoute=false return false end
+        if not q then
+            -- Keep approaching until the obstruction is inside the vault probe.
+            if not under and tr.HitPos:DistToSqr(p)>(160*s)^2 then return end
+            self.UFEBodyRoute=false
+            return false
+        end
         q.foe,q.goal,q.body,q.pos,q.untilTime=foe,goal,body,body:GetPos(),now+8
         self.UFEBodyRoute=q
         self.UFEBypass,self.UFEPath,self.UFEOrbit=nil,nil,nil
@@ -106,9 +119,14 @@ local function bind(body,e)
     e.UFEBody=body
     body.UFEActor=e
     body:AddCallback("PhysicsCollide",function(_,hit)
-        if not IsValid(e) or e.UFESize<=1 or not e.UFESettled or e.UFEBody~=body or not hit.HitEntity or not hit.HitEntity:IsWorld()
+        if not IsValid(e) or e.UFESize<=1 or not e.UFESettled or e.UFEBody~=body or not hit.HitEntity
             or hit.OurOldVelocity.z>-360 or CurTime()<(e.UFEBodyImpact or 0) then return end
-        local tr=util.TraceLine({start=hit.HitPos+up*8,endpos=hit.HitPos-up*12,mask=MASK_SOLID_BRUSHONLY})
+        if not hit.HitEntity:IsWorld() and not (IsValid(hit.HitEntity) and fixed(hit.HitEntity)) then return end
+        -- A trailing limb can slap the floor while the pelvis is being lifted
+        -- or lying still. For a direct pelvis hit use its pre-impact speed above.
+        local pelvis=body:GetPhysicsObjectNum(0)
+        if hit.PhysObject~=pelvis and pelvis:GetVelocity().z>-360 then return end
+        local tr=util.TraceLine({start=hit.HitPos+up*8,endpos=hit.HitPos-up*12,mask=MASK_SOLID,filter=fixed})
         if tr.Hit and tr.HitNormal.z>.55 then
             e.UFEBodyImpact=CurTime()+.65
             timer.Simple(0,function()
@@ -140,9 +158,8 @@ local function landed(e,body,limit)
         return
     end
     e.UFESettled=true
-    body:SetNWFloat("UFEBodyUntil",CurTime()+120)
+    hook.Run("UFEBodyLanded",body)
     if tr.Hit then e:UFESlam(tr,1.45) end
-    timer.Simple(120,function() if IsValid(body) then body:Remove() end end)
 end
 
 function ENT:UFEDropBody(velocity)
@@ -192,8 +209,9 @@ function ENT:UFEBedside()
     local r=self.UFEDef.r
     local at=b:GetPos()
     local filter={self,b}
+    local function ground(ent) return ent~=self and not corpse(ent) end
     local function spot(q)
-        local tr=util.TraceLine({start=q+up*8*s,endpos=q-up*93*s,filter=filter,mask=MASK_NPCSOLID})
+        local tr=util.TraceLine({start=q+up*8*s,endpos=q-up*210*s,filter=ground,mask=MASK_NPCSOLID})
         if tr.StartSolid or not tr.Hit or tr.HitNormal.z<.64 or tr.HitSky then return end
         local p=tr.HitPos+up*2
         local check=util.TraceHull({start=p,endpos=p+up,mins=Vector(-r,-r,0),maxs=Vector(r,r,self.UFEDef.h),
@@ -202,11 +220,14 @@ function ENT:UFEBedside()
     end
     local direct=spot(at)
     if direct then return direct end
-    for i=0,7 do
-        local q=at+Angle(0,45*i,0):Forward()*(2*r+10*s)
-        if not util.TraceLine({start=at,endpos=q,mask=MASK_NPCSOLID_BRUSHONLY,filter=filter}).Hit then
-            local p=spot(q)
-            if p then return p end
+    -- Trace to solid ground under the pile, but require an empty standing hull.
+    for ring=1,3 do
+        for i=0,7 do
+            local q=at+Angle(0,45*i+ring%2*22.5,0):Forward()*(2*r+10*s)*ring
+            if not util.TraceLine({start=at,endpos=q,mask=MASK_NPCSOLID,filter=ground}).Hit then
+                local p=spot(q)
+                if p then return p end
+            end
         end
     end
 end
@@ -221,11 +242,11 @@ function ENT:UFEWakeBody(pos,hp)
     self:SetAngles(Angle(0,yaw,0))
     self:SetPos(pos)
     self:SetMoveType(self.UFEBodyMove)
-    self:SetCollisionGroup(COLLISION_GROUP_NPC)
+    self:SetCollisionGroup(COLLISION_GROUP_NPC_ACTOR)
     self:SetSolid(SOLID_BBOX)
     self:SetSaveValue("m_lifeState",0)
     self:RemoveFlags(FL_NOTARGET)
-    self:SetHealth(hp)
+    self:SetHealth(self:UFEReviveHP(hp))
     self:SetNWBool("UFECorpse",false)
     for i,material in ipairs(self:GetMaterials()) do
         if material:match("_1_%d$") then self:SetSubMaterial(i-1,nil) end

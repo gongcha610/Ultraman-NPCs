@@ -65,9 +65,31 @@ end
 local function enemy(e)
     return IsValid(e) and e.IsUFE and e.UFEDef and not e.UFEDef.hero and not e.UFEDead and not e.UFEViewing and e:Health()>0
 end
--- No battle: full rite. In a fight every nearby threat must be stunned,
--- and the first one to recover sets the deadline for everyone.
+-- A rescue only needs a safe pocket around the two participants.
+-- Keep the stricter ceasefire rule for sharing HP with a living ally.
+local function rescueWindow(e,body,now)
+    local a,b=e:GetPos(),body:GetPos()
+    local s=math.max(e.UFESize,body.UFEActor.UFESize)
+    local ends,windows=math.huge
+    for _,other in ipairs(ents.FindInSphere((a+b)*.5,a:Distance(b)*.5+530*s)) do
+        if e:UFEHostile(other) or other==e.UFETarget and other:IsPlayer() and other:Alive() then
+            local pos=other:GetPos()
+            local near=math.max(215*s,e.UFEDef.r+90*s)+(other.IsUFE and other.UFEDef.r or 20)
+            local victim=pos:DistToSqr(a)<pos:DistToSqr(b) and e or body
+            if pos:DistToSqr(victim:GetPos())<=near^2 and not util.TraceLine({
+                start=other:WorldSpaceCenter(),endpos=victim:WorldSpaceCenter(),mask=MASK_SOLID_BRUSHONLY}).Hit then
+                local w=other.UFEStun
+                if not w or w.ends<=now or w.after and now<w.after then return end
+                ends=math.min(ends,w.ends)
+                windows=windows or {}
+                windows[#windows+1]=w
+            end
+        end
+    end
+    return ends,windows
+end
 function ENT:UFEReviveWindow(body,now)
+    if body.UFEActor then return rescueWindow(self,body,now) end
     local ends,otherBattle,windows=math.huge,false,nil
     local a,b=self:GetPos(),body:GetPos()
     for _,actor in ipairs(ents.FindByClass("npc_ufe_*")) do
@@ -104,16 +126,16 @@ end
 local function clear(a,b)
     return not util.TraceLine({start=a:WorldSpaceCenter(),endpos=b:WorldSpaceCenter(),
         mask=MASK_SOLID,filter=function(e)
-            return e~=a and e~=b and not hero(e.UFEActor or e)
+            return e~=a and e~=b and not hero(e.UFEActor or e) and not (b.UFEActor and e:GetClass()=="prop_ragdoll")
         end}).Hit
 end
 
 local function eligible(patient,now,group)
-    if not hero(patient) or patient.UFELink or (patient.UFENextReceive or 0)>now then return end
+    if not hero(patient) or patient.UFELink or not patient.UFEDead and (patient.UFENextReceive or 0)>now then return end
     if patient.UFEDead then
         local b=patient.UFEBody
-        if IsValid(b) and patient.UFESettled and b:GetNWFloat("UFEBodyUntil",0)>now+8
-            and not b:IsPlayerHolding() and b:GetVelocity():Length()<60*patient.UFESize then return b,true end
+        if IsValid(b) and patient.UFESettled and b:GetNWFloat("UFEBodyUntil",0)>now+5.6
+            and not b:IsPlayerHolding() and b:GetVelocity():Length()<math.max(42,60*patient.UFESize) then return b,true end
     elseif ready(patient) and (patient:UFERedTimer() or group and patient:Health()<=patient:GetMaxHealth()*blueLimit
         and patient:Health()~=patient.UFEDonatedHP and not group[patient]) then
         return patient,false
@@ -156,7 +178,7 @@ function ENT:UFERecoveryTurn(now)
 end
 
 local function canRescue(e,now)
-    return e:Health()>1 and now>=(e.UFENextShare or 0)
+    return e:Health()>1 and now>=(e.UFENextRescue or 0)
         and (e:Health()>=e:GetMaxHealth()*reviveFloor or now>=(e.UFENextReceive or 0))
 end
 
@@ -185,8 +207,7 @@ function ENT:UFEAssistLife(now,chance)
     local foe=self.UFETarget
     local p=self:GetPos()
     local fighting=self:UFEHostile(foe)
-    if fighting and not foe.UFEStun and (foe.UFETarget==self and foe.UFEState=="special" or
-        p:DistToSqr(foe:GetPos())<(210*self.UFESize+(foe.IsUFE and foe.UFEDef.r or 23))^2) then return end
+    if fighting and not foe.UFEStun and p:DistToSqr(foe:GetPos())<(210*self.UFESize+(foe.IsUFE and foe.UFEDef.r or 23))^2 then return end
     local group=self.UFEGroup
     if group and (now>group.expires or self:Health()<=math.ceil(self:GetMaxHealth()*.5)) then
         self.UFEGroup,group=nil,nil
@@ -218,10 +239,10 @@ function ENT:UFEAssistLife(now,chance)
                     local dist=target:GetPos():Distance(p)
                     if fallen then
                         local untilTime,windows=self:UFEReviveWindow(target,now)
-                        if untilTime and untilTime-now>=2.28 and (not fighting or windows)
+                        if untilTime and untilTime-now>=2.28
                             and (not windows or dist<=680*math.max(self.UFESize,ally.UFESize))
-                            and (not nearest or dist<nearest) then body,nearest=ally,dist end
-                    elseif not defer and (group or self:Health()>=self:GetMaxHealth()*shareFloor) then
+                            and (not nearest or dist<nearest) and ally:UFEBedside() then body,nearest=ally,dist end
+                    elseif not defer and now>=(self.UFENextShare or 0) and (group or self:Health()>=self:GetMaxHealth()*shareFloor) then
                         local ends,windows=self:UFEAidWindow(ally,now)
                         if ends and ends-now>=2.45 and (not windows or dist<=680*math.max(self.UFESize,ally.UFESize)) then
                             local score=ally:Health()/ally:GetMaxHealth()
@@ -263,21 +284,24 @@ function ENT:UFEAssistLife(now,chance)
     local deadline,windows
     if fallen then
         deadline,windows=self:UFEReviveWindow(target,now)
-        if not deadline or deadline-now<2.28 or fighting and not windows then return end
+        if not deadline or deadline-now<2.28 then self.UFESeeking=nil return end
     else
         deadline,windows=self:UFEAidWindow(other,now)
         if not deadline or deadline-now<2.45 then return end
     end
     if pos:DistToSqr(p)>((fallen and not windows and 335 or 680)*s)^2 then
-        if windows then return end
+        -- A follower can help from formation, but must not leave its leader to chase a body.
+        if windows or self.UFEEscort then return end
         local delta=pos-p
         delta.z=0
         local step=p+delta:GetNormalized()*math.min(90*s,delta:Length())
-        local floor=util.TraceLine({start=step+up*29*s,endpos=step-up*57*s,filter=self,mask=MASK_NPCSOLID})
+        local floor=util.TraceLine({start=step+up*29*s,endpos=step-up*57*s,filter=function(ent)
+            return ent~=self and ent:GetClass()~="prop_ragdoll"
+        end,mask=MASK_NPCSOLID})
         if now>self.UFEApproachUntil or delta:Length()<self.UFEDef.r or not floor.Hit or floor.StartSolid
             or floor.HitNormal.z<.68 or self.loco:IsStuck() then
             self.UFESeeking=nil
-            self.UFENextShare=now+3
+            self.UFENextShare,self.UFENextRescue=now+3,now+1
             return
         end
         self.loco:FaceTowards(pos)
@@ -287,6 +311,8 @@ function ENT:UFEAssistLife(now,chance)
         return true
     end
     if not clear(self,target) then return end
+    -- The approach itself may have occupied the last free standing spot.
+    if fallen and not other:UFEBedside() then self.UFESeeking=nil return end
     local injured=fallen and eligible(self.UFEAlsoWounded,now)
     local loss,gain
     local count=not fallen and group and self.UFEGroupCount
@@ -327,6 +353,7 @@ local function unbind(link)
     if IsValid(link.giver) then
         link.giver:SetNWEntity("UFEGiving",NULL)
         link.giver.UFENextShare=CurTime()+3
+        link.giver.UFENextRescue=CurTime()+1.5
     end
     if link.fallen and IsValid(link.target) then link.target:SetNWFloat("UFERevive",0) end
 end
@@ -349,10 +376,10 @@ function ENT:UFELifeTick(now)
     if not l.fallen and now<l.check and not finish and not l.combat then return end
     l.check=now+.13
     local emergency=l.fallen and l.hp<l.cap*reviveFloor
-    if not hero(ally) or not IsValid(b) or ally:GetMaxHealth()~=l.max or self:Health()~=l.hp
+    if not hero(ally) or not IsValid(b) or ally:GetMaxHealth()~=l.max or not l.fallen and self:Health()~=l.hp
         or self:GetMaxHealth()~=l.cap or self:Health()-l.loss<(emergency and 1 or l.cap*reserve) or not clear(self,b)
         or self:GetPos():DistToSqr(b:GetPos())>(790*math.max(self.UFESize,ally.UFESize))^2
-        or l.fallen and (not ally.UFEDead or ally.UFEBody~=b or b:IsPlayerHolding() or not self:UFEReviveWindow(b,now))
+        or l.fallen and (not ally.UFEDead or ally.UFEBody~=b or b:IsPlayerHolding())
         or not l.fallen and (ally.UFEDead or ally:Health()~=l.otherHP or not self:UFEAidWindow(ally,now)) then
         self:UFECancelLife()
         self:UFEIdle()

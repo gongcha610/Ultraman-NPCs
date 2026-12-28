@@ -1,10 +1,9 @@
-return function(ENT)
--- 100 ordinary NPC rifle hits (3 damage each) cost 1% of the original bar.
--- Keep the remainder on this victim, including rounds from different shooters.
-function ENT:UFERifleDamage(raw)
+return function(ENT,defaults)
+-- All shooters share a fractional remainder on this victim.
+function ENT:UFERifleDamage(raw,scale)
     local weight=math.min(raw/3,math.sqrt(raw/3))
     local amount=math.min(raw*.95,self.UFEDef.hp*.0001*weight)
-    local total=amount+(self.UFERifleCarry or 0)
+    local total=amount*(scale or 1)+(self.UFERifleCarry or 0)
     local whole=math.floor(total+.5)
     self.UFERifleCarry=total-whole
     return whole
@@ -13,37 +12,132 @@ end
 function ENT:UFENPCWeapon(dmg)
     if self.UFEImpact then return end
     local attacker=dmg:GetAttacker()
-    if not IsValid(attacker) or attacker.IsUFE or attacker:IsPlayer() then return end
-    if not attacker:IsNPC() and not attacker:IsNextBot() then
+    if not IsValid(attacker) then return end
+    if not attacker:IsPlayer() and not attacker:IsNPC() and not attacker:IsNextBot() then
         attacker=attacker:GetOwner()
-        if not IsValid(attacker) or attacker.IsUFE or attacker:IsPlayer()
-            or not (attacker:IsNPC() or attacker:IsNextBot()) then return end
+        if not IsValid(attacker) then return end
     end
+    if attacker.IsUFE then return end
+    if attacker:IsPlayer() then return nil,attacker end
+    if not attacker:IsNPC() and not attacker:IsNextBot() then return end
+    if attacker.UFEUnit and attacker.UFEUnit.kind=="crew" then
+        return dmg:IsDamageType(DMG_BLAST) and "blast" or "bullet",attacker
+    end
+    if attacker.UFEUnit then return "support",attacker end
     if dmg:IsDamageType(DMG_BLAST) then return "blast",attacker end
     if dmg:IsBulletDamage() or dmg:IsDamageType(DMG_BUCKSHOT) or dmg:IsDamageType(DMG_SNIPER) then
         return "bullet",attacker
     end
+    return nil,attacker
 end
 
--- Match the five different damage scales against Source NPCs. Count a
--- multi-hit skill as one attack, paying only for the frames that connected.
-local jab={fe3=14,fer=12,fe0=12,nx=35,asc=320}
+local function contact(self,dmg,attacker)
+    if attacker~=dmg:GetAttacker() or dmg:IsDamageType(DMG_BLAST) or dmg:IsBulletDamage() then return false end
+    local inf=dmg:GetInflictor()
+    if IsValid(inf) and inf~=attacker and not inf:IsWeapon() then return false end
+    if dmg:IsDamageType(DMG_CLUB) or dmg:IsDamageType(DMG_SLASH) then return true end
+    if dmg:GetDamageType()~=DMG_GENERIC and not dmg:IsDamageType(DMG_CRUSH) then return false end
+    local p=attacker:WorldSpaceCenter()
+    return self:NearestPoint(p):DistToSqr(p)<=128*128
+end
 
-function ENT:UFEPlantHit(foot)
+function ENT:UFEHumanDamage(dmg,kind,attacker)
+    if not attacker then return end
+    local scale=1
+    local height=self.UFEDef.h
+    if not attacker.UFEUnit then
+        local v=defaults()
+        scale=v.incoming/100
+        if scale==0 or not v.smallMelee and not kind and height>112 and contact(self,dmg,attacker) and self:UFETowersOver(attacker) then
+            dmg:SetDamage(0)
+            dmg:SetDamageForce(vector_origin)
+            return true
+        end
+    end
+    local raw=dmg:GetDamage()
+    if raw<=0 then return end
+    if height>100 and kind=="bullet" then
+        dmg:SetDamage(self:UFERifleDamage(raw,scale*math.Clamp(120/height,.08,1)))
+    elseif height>100 and kind=="blast" then
+        local factor=math.Clamp(240/height,.35,1.35)
+        local cost=self.UFEDef.hp*.024*factor*math.min(raw/100,2.5)
+        dmg:SetDamage(math.Round(math.min(raw,cost)*scale))
+    elseif scale~=1 then
+        dmg:ScaleDamage(scale)
+    end
+end
+
+-- Match the different damage scales against Source NPCs. Count a
+-- multi-hit skill as one attack, paying only for the frames that connected.
+local jab={fe3=14,fer=12,fe0=12,nx=35,asc=320,ps04=200,dx=160}
+
+-- Jump shocks are local to the actual floor. A civilian, an airborne
+-- target or someone across a wall is not a second landing contact.
+function ENT:UFEJumpImpact(at,landing)
+    if self.UFESize<=1 or self.UFEViewing or self.UFEDead or self.UFEPaused then return end
+    local v=self.UFEPersonal
+    local area=(v and v.radius or 100)/100
+    if area<=0 or v and v.splash==0 then return end
+    local radius=(self.UFEDef.r+(landing and 84 or 54)*self.UFESize)*area
+    local start=at+Vector(0,0,12)
+    for _,foe in ipairs(ents.FindInSphere(start,radius+28)) do
+        if not foe.UFEPair and self:UFEHostile(foe) and self:UFETowersOver(foe)
+            and (foe:IsOnGround() or foe.loco and foe.loco:IsOnGround()) then
+            local point=foe:NearestPoint(start)
+            local d=point:Distance(start)
+            if d<radius and math.abs(foe:GetPos().z-at.z)<math.min(42,18*self.UFESize)
+                and not util.TraceLine({start=start,endpos=point,filter={self,foe},mask=MASK_SOLID}).Hit then
+                local fraction=(landing and .94 or .54)*(1-d/radius*.74)
+                self:UFEHit(foe,point,jab[self.UFEDef.g],5,landing and 52 or 28,false,false,false,fraction)
+            end
+        end
+    end
+end
+
+function ENT:UFEPlantHit(foot,radius,tr,from)
     local foe=self.UFETarget
-    if self.UFESize<=1 or self.UFEViewing or self.UFEDead or self.UFEPaused
-        or self.UFEState~="walk" and self.UFEState~="run" or CurTime()<(self.UFENextCrush or 0)
-        or not IsValid(foe) or foe.IsUFE or foe:IsPlayer() or not self:UFETowersOver(foe) then return end
-    local sole=Vector(foot.x,foot.y,self:GetPos().z+3)
-    local point=foe:NearestPoint(sole)
-    if math.abs(point.z-sole.z)>18 or (point-sole):Length2D()>17*self.UFESize then return end
-    if util.TraceLine({start=sole,endpos=point,filter={self,foe},mask=MASK_SOLID}).Hit then return end
+    if self.UFEViewing or self.UFEDead or self.UFEPaused
+        or self.UFEState~="walk" and self.UFEState~="run" or CurTime()<(self.UFENextCrush or 0) then return end
+    if tr then
+        if not self.UFEDriver or tr.Entity~=self.UFEPropTarget
+            or util.TraceLine({start=foot,endpos=tr.HitPos,filter={self,tr.Entity},mask=MASK_SOLID}).Hit then return end
+        self.UFENextCrush=CurTime()+.55
+        self:UFEHitObject(tr,jab[self.UFEDef.g],false)
+        return
+    end
+    if not IsValid(foe) then return end
+    local sole,point=foot
+    if from then
+        point=self:UFEArmorContact(foe,from,foot,radius)
+        if not point then return end
+    else
+        if not self:UFETowersOver(foe) then return end
+        sole=Vector(foot.x,foot.y,self:GetPos().z+3)
+        point=foe:NearestPoint(sole)
+        if math.abs(point.z-sole.z)>18 or (point-sole):Length2D()>(radius or 17*self.UFESize) then return end
+    end
+    local trace=util.TraceLine({start=sole,endpos=point,filter={self,foe},mask=MASK_SOLID})
+    if trace.Hit and self:UFETraceActor(trace.Entity)~=foe then return end
     self.UFENextCrush=CurTime()+.55
-    self:UFEHit(foe,point,jab[self.UFEDef.g],5,36,false)
+    local power=jab[self.UFEDef.g]
+    if foe.IsUFE and foe.UFEDef.g~=self.UFEDef.g then power=math.max(power,self.UFEDef.unit/128) end
+    self:UFEHit(foe,point,power,5,36,from and self.UFEDriver and self.UFEDriver.heavy or false)
 end
 local armor={npc_strider=true,npc_helicopter=true,npc_combinegunship=true}
 function ENT:UFEArmored(e)
     return not e.IsUFE and e.GetClass and armor[e:GetClass()]
+end
+
+-- The helicopter's rear sensor and a strider's bone followers can be
+-- reported as the first solid hit even when their parent is filtered.
+function ENT:UFETraceActor(part)
+    if not IsValid(part) or not part.GetClass then return part end
+    local class=part:GetClass()
+    if class=="npc_helicoptersensor" or class=="phys_bone_follower" then
+        local owner=part:GetOwner()
+        if IsValid(owner) and self:UFEArmored(owner) then return owner end
+    end
+    return part
 end
 
 function ENT:UFEExternalDamage(e,power,heavy,multiplier,beam,sp)
@@ -159,20 +253,37 @@ function ENT:UFEArmorContact(e,a,b,radius)
     return point,piece
 end
 
+-- Walk to an actual foot only when a giant can step over the hull.
+function ENT:UFEStriderFoot(foe)
+    if self.UFESize<=1 or foe:GetClass()~="npc_strider" then return end
+    local p=self:GetPos()
+    if self.UFEDef.h<2*(foe:WorldSpaceCenter().z-p.z) then return end
+    local best,foot
+    for _,part in ipairs(parts(foe)) do
+        local at=part[1]
+        if at.z<p.z+35 and at.z+part[2].z>p.z and part[2].z>60 then
+            local d=p:DistToSqr(at)
+            if not best or d<best then best,foot=d,at end
+        end
+    end
+    return foot
+end
+
 -- Aim at a human-sized collision hull rather than the centre of a giant.
-function ENT:UFEHumanHeight(foe)
-    if foe:IsPlayer() or self:UFEArmored(foe) then return end
+function ENT:UFEHumanHeight(foe,combat)
+    -- Player height matters for melee, never for shrinking to chase indoors.
+    if foe:IsPlayer() and not combat or self:UFEArmored(foe) then return end
     local height
-    if foe.IsUFE then height=foe.UFEDef.h
+    if foe.IsUFE then height=foe.UFEDef and foe.UFEDef.h
     else
         local mins,maxs=foe:GetCollisionBounds()
         height=maxs.z-mins.z
     end
-    if height>0 and height<=112 then return height end
+    if height and height>0 and height<=112 then return height end
 end
 
 function ENT:UFETowersOver(foe)
-    local height=self:UFEHumanHeight(foe)
+    local height=self:UFEHumanHeight(foe,true)
     return height~=nil and self.UFEDef.h>=height*2.25
 end
 
@@ -180,48 +291,67 @@ end
 -- lateral kicks and reverse-facing tail strikes, before choosing a stance.
 function ENT:UFELowStrike(foe,dist,focus,piece)
     local s=self.UFESize
-    if self.UFEId=="fe3_sb" and dist<244*s then return 25,0 end
+    if not piece and self.UFEId=="fe3_sb" and dist<244*s then return 25,0 end
     local lo,hi=foe:WorldSpaceAABB()
     local origin=self:GetPos()
     local bottom=(lo.z-origin.z)/s
     local top=(hi.z-origin.z)/s
-    local best,angle,id,stand,aim
+    local half=foe.UFEUnit and foe.UFEUnit.flying and foe.UFER/s or 0
+    local best,angle,id,stand,aim,frame
     for _,move in ipairs(self.UFEData.strikes) do
         local j=move[1]
         local sign=self.UFEData.reverse and self.UFEData.reverse[j] and -1 or 1
         for _,hit in ipairs(self.UFEData.clips[j][3]) do
-            if (hit[2]==0 or hit[2]==24) and hit[4]>0 and not hit[12] then
+            if (hit[2]==0 or hit[2]==24) and hit[4]>0 then
                 for _,p in ipairs(hit[8]) do
-                    for t=2,p[5] and 5 or 2,3 do
-                        local x,y,z=sign*p[t],sign*p[t+1],p[t+2]
-                        local vertical=math.max(0,z-top,bottom-z)
-                        local radius=hit[7]+8
-                        local at,range=focus,dist
-                        if piece then
-                            -- The shin is slanted. Aim a kick and a punch at different heights.
-                            local m,v=piece[1],piece[2]
-                            if math.abs(v.z)>60 then
-                                at=m+v*math.Clamp((origin.z+z*s-m.z)/v.z,0,1)
-                                range=(at-origin):Length2D()
+                    for start=2,#p,7 do
+                        local size=p[start+6] or hit[7]
+                        for t=start,p[start+3] and start+3 or start,3 do
+                            local x,y,z=sign*p[t],sign*p[t+1],p[t+2]
+                            local vertical=math.max(0,z-top,bottom-z)
+                            local radius=size+8
+                            local at,range=focus,dist
+                            if piece then
+                                -- The shin is slanted. Aim a kick and a punch at different heights.
+                                local m,v=piece[1],piece[2]
+                                if math.abs(v.z)>60 then
+                                    at=m+v*math.Clamp((origin.z+z*s-m.z)/v.z,0,1)
+                                    range=(at-origin):Length2D()
+                                end
+                                vertical=math.abs(z-(at.z-origin.z)/s)
+                                radius=(size+piece[3]/s)*.78
                             end
-                            vertical=math.abs(z-(at.z-origin.z)/s)
-                            radius=(hit[7]+piece[3]/s)*.78
-                        end
-                        if x>0 and math.abs(y)<x*1.4 and vertical<radius then
-                            local reach=math.sqrt(x*x+y*y)
-                            local miss=math.max(0,math.abs(reach-range/s)-math.sqrt(radius^2-vertical^2)+3)
-                            local score=miss*4+math.abs(y)*.15+vertical*.2+move.windup*.12
-                                +(self.UFELastAttack==j and 8 or 0)
-                            if not best or score<best then
-                                best,id,aim=score,j,at
-                                angle=math.deg(math.atan2(y,x))
-                                stand=miss>0 and reach*s or nil
+                            if hit[12] then
+                                -- These samples are relative to the ground under the target (attackAnchor).
+                                if dist<=480*s and x*x+y*y+vertical*vertical<radius*radius then
+                                    if not piece then return j,0 end
+                                    if range<=480*s then return j,0,nil,at,true end
+                                end
+                            -- A window smaller than the positioning margin can
+                            -- never be reached, even from the exact centre.
+                            elseif x>0 and math.abs(y)<x*1.4 and vertical^2+3^2<radius^2 then
+                                local reach=math.sqrt(x*x+y*y)
+                                local miss=math.max(0,math.abs(reach-range/s)-half-math.sqrt(radius^2-vertical^2)+3)
+                                local score=miss*4+math.abs(y)*.15+vertical*.2+move.windup*.12
+                                    +(self.UFELastAttack==j and 8 or 0)
+                                if not best or score<best then
+                                    best,id,aim,frame=score,j,at,p[1]
+                                    angle=math.deg(math.atan2(y,x))
+                                    stand=miss>0 and reach*s or nil
+                                end
                             end
                         end
                     end
                 end
             end
         end
+    end
+    if frame and not piece and not stand and dist>0 then
+        -- Lead lateral movement only at wind-up. Never steer a strike after it starts.
+        local delta=foe:GetPos()-origin
+        local side=Vector(-delta.y,delta.x,0):GetNormalized()
+        local lead=foe:GetVelocity():Dot(side)*math.min(.55,frame/self.UFEDef.fps)
+        angle=angle-math.Clamp(math.deg(math.atan2(lead,dist)),-15,15)
     end
     return id,angle,stand,aim
 end
@@ -230,6 +360,8 @@ end
 -- allies. Never change an NPC's relationships with players or other NPCs.
 function ENT:UFEHostile(e,hitBack,meet)
     if not IsValid(e) or e==self or e:Health()<=0 then return false end
+    if self.UFEEscort and e.UFEDriver and e.UFEDriver.pilot==self.UFEEscort.leader then return false end
+    if e.UFEUnit then return not e.UFEDead and self.UFEDef.hero~=e.UFEUnit.hero end
     if e.IsUFE then
         return e.UFEDef and not e.UFEDead and not e.UFEViewing and not e.UFEAway
             and self.UFEDef.hero~=e.UFEDef.hero
@@ -261,7 +393,7 @@ end
 -- Only search beyond the local fight when it has no target. Share the
 -- population scan between actors, but check hostility and cover per observer.
 local population,refresh={},0
-function ENT:UFEFindRemote(now)
+function ENT:UFEFindRemote(now,pressure,scenery)
     if self.UFEData.motion.walk==self.UFEData.motion.idle or self.UFEHunt and now-self.UFEHunt.start<=19 then return end
     if now<(self.UFENextWide or 0) then
         local e=self.UFEWideTarget
@@ -278,7 +410,14 @@ function ENT:UFEFindRemote(now)
     local candidates,p={},self:GetPos()
     for _,e in ipairs(population) do
         if IsValid(e) and not e.UFEPair and self:UFEHostile(e) and not self:UFEHidden(e) then
-            candidates[#candidates+1]={entity=e,dist=p:DistToSqr(e:GetPos())}
+            local dist=math.sqrt(p:DistToSqr(e:GetPos()))
+            if e.IsUFE and pressure then
+                -- Keep a clear pursuit ahead of small changes in the order of a distant group.
+                local rank=e==self.UFETarget and -2 or pressure[e] and 2 or e.UFETarget==self and -1
+                    or IsValid(e.UFETarget) and 1 or 0
+                dist=dist+rank*1200*math.max(1,self.UFESize)
+            end
+            candidates[#candidates+1]={entity=e,dist=dist}
         end
     end
     table.sort(candidates,function(a,b)return a.dist<b.dist end)
@@ -288,10 +427,11 @@ function ENT:UFEFindRemote(now)
         local e=candidate.entity
         local sight={start=self:WorldSpaceCenter(),endpos=e:WorldSpaceCenter(),filter={self,e},mask=MASK_SOLID}
         local tr=util.TraceLine(sight)
-        local clear=not tr.Hit or tr.Entity==e
+        local clear=not tr.Hit or self:UFETraceActor(tr.Entity)==e
         -- A railing can hide the waist of a giant on a lower street.
         -- This second sight line only acquires a target, never a hit.
         if not clear and e.IsUFE then
+            sight.filter=scenery or sight.filter
             sight.start=p+Vector(0,0,self.UFEDef.h*.82)
             sight.endpos=e:GetPos()+Vector(0,0,e.UFEDef.h*.82)
             clear=not util.TraceLine(sight).Hit
